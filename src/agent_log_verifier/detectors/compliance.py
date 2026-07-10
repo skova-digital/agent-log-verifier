@@ -29,6 +29,16 @@ _CONFIRMATION_KEYWORDS = (
 # Path-like string extraction: an absolute path (Windows drive-letter form
 # or POSIX form) ending in a file extension. Design doc 4-1 step 2 example:
 # F:\dev\skova-digital\.company\engineering\projects\....md
+#
+# UNC paths (\\server\share\...) are explicitly out of scope for v0.1
+# (python-reviewer MEDIUM finding): this pattern only recognizes a
+# drive-letter prefix (X:\) or a POSIX-style leading slash, not a
+# leading `\\`. An order prompt referencing a UNC path would simply not
+# match here and would fall into the "no paths extracted" branch of
+# detect_illusory_save (judgement="判定不能"), which is an acceptable v0.1
+# outcome rather than a silent false match. Adding UNC support (matching
+# `\\\\[^\s、。]+\.[A-Za-z0-9]+` and threading it through normalize_path)
+# is deferred until real order prompts are found to reference UNC paths.
 _PATH_LIKE_PATTERN = re.compile(
     r"(?:[A-Za-z]:\\[^\s、。]+\.[A-Za-z0-9]+|/[^\s、。]+\.[A-Za-z0-9]+)"
 )
@@ -52,14 +62,37 @@ def normalize_path(path: str) -> str:
        mutated for display purposes by this function (callers that need
        the original for display should keep their own reference).
     5. Trailing slashes/backslashes are stripped.
-    6. A relative path (no recognizable absolute-path prefix) is returned
-       unmodified; comparison then falls back to substring matching by
-       the caller (this function itself does not implement substring
-       fallback -- that is path_matches()'s job, since normalize_path is a
-       pure string transform per its single-argument signature in the
-       design doc).
+    6. A relative path (no recognizable absolute-path prefix -- no
+       Windows drive letter `X:\\`/`X:/`, no Git-Bash `/x/...` form, and
+       no bare leading `/`) is returned UNMODIFIED (no separator
+       conversion, no case-folding); comparison then falls back to
+       substring matching by the caller (path_matches()), not to
+       normalize_path itself, since normalize_path is a pure string
+       transform per its single-argument signature in the design doc.
+
+    Review-fix note (python-reviewer MEDIUM, 2026-07-11): the previous
+    implementation unconditionally applied `/` -> `\\` conversion and
+    case-folding even to relative paths, contradicting step 6 above. The
+    isinstance/prefix check below now gates that transform on the path
+    actually having a recognizable absolute-path prefix.
+
+    Note on UNC paths (\\\\server\\share\\...): explicitly out of scope
+    for v0.1. Order prompts referencing UNC-style network paths are not
+    handled by this normalizer or by _PATH_LIKE_PATTERN's extraction
+    regex (below); a UNC path would currently either fail to be
+    extracted as path-like at all, or (if it slipped through some other
+    matcher) be treated as a bare leading-`\\` string not covered by any
+    of the branches here. Adding UNC support is deferred to a later
+    version if real order prompts are found to reference them.
     """
     drive_letter_posix_match = re.match(r"^/([A-Za-z])/(.*)$", path)
+    drive_letter_windows_match = re.match(r"^[A-Za-z]:[\\/]", path)
+    has_bare_leading_slash = path.startswith("/") and not drive_letter_posix_match
+
+    if not (drive_letter_posix_match or drive_letter_windows_match or has_bare_leading_slash):
+        # Step 6: no recognizable absolute-path prefix -> return as-is.
+        return path
+
     if drive_letter_posix_match:
         drive_letter = drive_letter_posix_match.group(1).upper()
         rest = drive_letter_posix_match.group(2).replace("/", "\\")
