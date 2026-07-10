@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+
+# venv
+.venv/
+venv/
+env/
+
+# Editors
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Real logs / secrets — this tool reads Claude Code transcripts which may
+# contain confidential business data. Never commit real logs, only the
+# synthetic fixtures under tests/fixtures/synthetic_logs/.
+*.jsonl
+!tests/fixtures/synthetic_logs/**/*.jsonl
+*.meta.json
+!tests/fixtures/synthetic_logs/**/*.meta.json
+.agent-log-verifier/
+config.toml
+.env
+.env.*
