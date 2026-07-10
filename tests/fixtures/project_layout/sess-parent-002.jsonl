@@ -1,0 +1,3 @@
+{"type":"user","uuid":"cp1","timestamp":"2026-01-01T00:00:00Z","sessionId":"sess-parent-002","message":{"role":"user","content":"架空データの検証処理をサブエージェントに依頼してください。"}}
+{"type":"assistant","uuid":"cp2","timestamp":"2026-01-01T00:00:01Z","sessionId":"sess-parent-002","message":{"model":"claude-sonnet","content":[{"type":"tool_use","id":"toolu_dummy_002","name":"Task","input":{"prompt":"架空データの検証処理を行ってください。"}}]},"usage":{"input_tokens":12,"output_tokens":4}}
+{"type":"user","uuid":"cp3","timestamp":"2026-01-01T00:05:00Z","sessionId":"sess-parent-002","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_dummy_002","content":"subagent finished","is_error":false}]}}

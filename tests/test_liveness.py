@@ -9,9 +9,11 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from agent_log_verifier.detectors.base import Severity
 from agent_log_verifier.detectors.liveness import (
     STALE_THRESHOLD_MINUTES_DEFAULT,
     STOPPED_THRESHOLD_MINUTES_DEFAULT,
+    build_liveness_finding,
     infer_completion_status,
     is_running,
 )
@@ -149,3 +151,110 @@ def test_stale_and_stopped_threshold_defaults_match_design_doc():
     STOPPED_THRESHOLD default 15 minutes."""
     assert STALE_THRESHOLD_MINUTES_DEFAULT == 5
     assert STOPPED_THRESHOLD_MINUTES_DEFAULT == 15
+
+
+def test_build_liveness_finding_stopped_suspected_has_expected_shape(monkeypatch):
+    """[HIGH] build_liveness_finding() must wrap infer_completion_status's
+    3/4-value result into a Finding with `judgement` set to the exact
+    CompletionStatus string (design doc 5-3 CLI sample shows a STOPPED?
+    marker for this case), so cli.py can render the design doc's 3-value
+    liveness output instead of the previous fixed judgement="判定不能"."""
+    events, warnings = parse_jsonl(FIXTURES_DIR / "subagents" / "stopped_agent.jsonl")
+    assert warnings == []
+
+    meta = SubagentMeta(agentType="research", toolUseId="toolu_dummy_001")
+    now = events[-1].timestamp + timedelta(minutes=20)
+
+    finding = build_liveness_finding(
+        agent_label="agent-stopped",
+        subagent_events=events,
+        parent_events=[],  # no matching tool_result -> stopped_suspected
+        subagent_meta=meta,
+        now=now,
+    )
+
+    assert finding.judgement == "stopped_suspected"
+    assert finding.severity == Severity.WARNING
+    assert "agent-stopped" in finding.message
+
+
+def test_build_liveness_finding_completed_has_info_severity():
+    """A 'completed' status is not actionable (it's the good outcome), so
+    its severity should be INFO, not WARNING -- distinguishing it from
+    the stopped_suspected/unknown cases which warrant attention."""
+    events, warnings = parse_jsonl(FIXTURES_DIR / "subagents" / "stopped_agent.jsonl")
+    assert warnings == []
+
+    meta = SubagentMeta(agentType="research", toolUseId="toolu_dummy_001")
+    now = events[-1].timestamp + timedelta(minutes=20)
+
+    from agent_log_verifier.parser.claude_code import parse_line
+
+    parent_raw = {
+        "type": "user",
+        "uuid": "cp1",
+        "timestamp": (events[-1].timestamp + timedelta(minutes=1)).isoformat(),
+        "sessionId": "sX-parent",
+        "message": {
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_dummy_001", "content": "done", "is_error": False}
+            ],
+        },
+    }
+    parent_event, warning = parse_line(parent_raw, line_number=1)
+    assert warning is None
+
+    finding = build_liveness_finding(
+        agent_label="agent-completed",
+        subagent_events=events,
+        parent_events=[parent_event],
+        subagent_meta=meta,
+        now=now,
+    )
+
+    assert finding.judgement == "completed"
+    assert finding.severity == Severity.INFO
+
+
+def test_build_liveness_finding_unknown_has_warning_severity():
+    """An 'unknown' status (workflow-subagent pattern, no toolUseId) is
+    a judgement failure the operator should be aware of, so it should
+    also carry WARNING severity like stopped_suspected."""
+    events, warnings = parse_jsonl(FIXTURES_DIR / "subagents" / "stopped_agent.jsonl")
+    assert warnings == []
+
+    meta = SubagentMeta(agentType="workflow-subagent")  # no toolUseId
+    now = events[-1].timestamp + timedelta(minutes=20)
+
+    finding = build_liveness_finding(
+        agent_label="agent-workflow",
+        subagent_events=events,
+        parent_events=[],
+        subagent_meta=meta,
+        now=now,
+    )
+
+    assert finding.judgement == "unknown"
+    assert finding.severity == Severity.WARNING
+
+
+def test_build_liveness_finding_running_has_info_severity():
+    """A 'running' status is the normal/expected state for an in-flight
+    subagent, so it should carry INFO severity, not WARNING."""
+    events, warnings = parse_jsonl(FIXTURES_DIR / "normal_compliant.jsonl")
+    assert warnings == []
+
+    meta = SubagentMeta(agentType="research", toolUseId="toolu_x")
+    now = datetime(2026, 1, 1, 0, 2, 8, tzinfo=timezone.utc)  # within stale threshold
+
+    finding = build_liveness_finding(
+        agent_label="agent-running",
+        subagent_events=events,
+        parent_events=[],
+        subagent_meta=meta,
+        now=now,
+    )
+
+    assert finding.judgement == "running"
+    assert finding.severity == Severity.INFO

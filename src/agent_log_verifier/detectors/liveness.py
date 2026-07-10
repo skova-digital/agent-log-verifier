@@ -72,24 +72,104 @@ def infer_completion_status(
     return "stopped_suspected"
 
 
-class LivenessDetector(Detector):
-    """Design doc section 3-2: registered alongside ComplianceDetector in
-    v0.1. Wraps is_running/infer_completion_status per subagent group into
-    Finding objects (rule_id "LIVENESS-001" for stopped_suspected cases;
-    other statuses are informational and not necessarily worth a Finding
-    on their own -- v0.1 flags stopped_suspected as the actionable signal,
-    matching the CLI sample output in design doc 5-3 which shows STOPPED?
-    with severity implied as a warning).
+# CompletionStatus -> Finding severity. "running" and "completed" are the
+# expected/good outcomes (INFO); "stopped_suspected" and "unknown" both
+# warrant operator attention (WARNING) -- "unknown" specifically because
+# a judgement failure (no toolUseId to correlate against the parent
+# session) is itself worth flagging, not because it implies a problem
+# with the subagent.
+_SEVERITY_BY_STATUS: dict[CompletionStatus, Severity] = {
+    "running": Severity.INFO,
+    "completed": Severity.INFO,
+    "stopped_suspected": Severity.WARNING,
+    "unknown": Severity.WARNING,
+}
 
-    This class-level integration point is not explicitly speced by the
-    design doc's 4-2 pseudocode (which only defines the two standalone
-    functions above); grouping events by agent_id and emitting Findings is
-    an implementation decision needed to satisfy the Detector interface
-    from section 3-1. Per-agent grouping, thresholds, and the meta lookup
-    are left to the caller (cli.py) since NormalizedEvent alone does not
-    carry SubagentMeta -- run() operates on a single subagent's already
-    correlated inputs when subagent_meta/parent_events are supplied via
-    the `context` mechanism below.
+# Design doc 5-3 CLI sample markers.
+_CLI_MARKER_BY_STATUS: dict[CompletionStatus, str] = {
+    "running": "RUNNING",
+    "completed": "COMPLETED",
+    "stopped_suspected": "STOPPED?",
+    "unknown": "UNKNOWN",
+}
+
+
+def build_liveness_finding(
+    *,
+    agent_label: str,
+    subagent_events: list[NormalizedEvent],
+    parent_events: list[NormalizedEvent],
+    subagent_meta: SubagentMeta,
+    now: datetime,
+    stale_threshold_minutes: float = STALE_THRESHOLD_MINUTES_DEFAULT,
+) -> Finding:
+    """Wrap infer_completion_status()'s CompletionStatus result into a
+    Finding whose `judgement` field is the exact status string (design
+    doc 5-3's CLI sample shows a 3/4-value RUNNING/STOPPED?/COMPLETED
+    marker per subagent), rather than the previous fixed
+    judgement="判定不能" that LivenessDetector.run() alone could produce
+    (that method has no access to parent_events/subagent_meta -- see its
+    own docstring). cli.py calls this once per discovered subagent after
+    correlating its parent session and reading its .meta.json.
+    """
+    status = infer_completion_status(
+        subagent_events=subagent_events,
+        parent_events=parent_events,
+        subagent_meta=subagent_meta,
+        now=now,
+        stale_threshold_minutes=stale_threshold_minutes,
+    )
+
+    last_event = max(subagent_events, key=lambda e: e.timestamp) if subagent_events else None
+    marker = _CLI_MARKER_BY_STATUS[status]
+
+    if status == "stopped_suspected" and last_event is not None:
+        elapsed_minutes = int((now - last_event.timestamp).total_seconds() // 60)
+        message = f"{marker} {agent_label} ({subagent_meta.agent_type})  最終更新: {elapsed_minutes}分前  [!] stopped_suspected"
+    elif status == "unknown":
+        message = f"{marker} {agent_label} ({subagent_meta.agent_type})  完了推測不能（toolUseId 欠落）"
+    elif status == "completed":
+        message = f"{marker} {agent_label} ({subagent_meta.agent_type})  親セッション側で完了確認済み"
+    else:  # running
+        message = f"{marker} {agent_label} ({subagent_meta.agent_type})  実行中"
+
+    return Finding(
+        rule_id="LIVENESS-001",
+        severity=_SEVERITY_BY_STATUS[status],
+        message=message,
+        evidence_event_uuids=[last_event.uuid] if last_event is not None else [],
+        judgement=status,
+    )
+
+
+class LivenessDetector(Detector):
+    """Design doc section 3-2 names LivenessDetector as one of the two
+    v0.1 detectors, alongside ComplianceDetector, both conforming to the
+    same Detector interface (section 3-1).
+
+    Review-fix note (python-reviewer HIGH, 2026-07-11): this class's
+    run() method is a single-transcript-only staleness check (it cannot
+    perform the parent-session cross-check infer_completion_status()
+    needs, since Detector.run()'s signature has no way to receive
+    parent_events/subagent_meta). Prior to this fix, run() was ALSO the
+    only liveness logic cli.py actually invoked (via DetectorRegistry),
+    despite this docstring/run()'s own docstring claiming "cli.py
+    orchestrates that richer check directly" -- that orchestration did
+    not yet exist. It now does: cli.py's run_scan() no longer registers
+    LivenessDetector into its DetectorRegistry at all; it calls
+    build_liveness_finding() (which calls infer_completion_status())
+    directly for each discovered subagent, after locating that
+    subagent's parent session JSONL and reading its .meta.json. See
+    cli.py's module docstring for the full orchestration description.
+
+    This class is kept as a standalone, registry-compatible fallback for
+    callers that only have a single already-in-hand event list and no
+    parent-session context available (e.g. ad hoc/library use of
+    DetectorRegistry outside of the alv CLI) -- its judgement is
+    deliberately fixed at "判定不能" (undeterminable) rather than one of
+    the 4 CompletionStatus values, since without parent_events/
+    subagent_meta it genuinely cannot distinguish stopped_suspected from
+    completed from unknown.
     """
 
     @property
@@ -109,11 +189,13 @@ class LivenessDetector(Detector):
         """Minimal single-transcript liveness check: reports whether the
         given event list (typically one subagent's transcript) is stale
         beyond STOPPED_THRESHOLD, using `now` as the current wall-clock
-        time. This does not perform the parent-session cross-check
+        time. Genuinely cannot perform the parent-session cross-check
         (infer_completion_status) since that requires additional context
-        (parent_events, subagent_meta) not available in the base Detector
-        signature; cli.py orchestrates that richer check directly via
-        infer_completion_status() when scanning full project directories.
+        (parent_events, subagent_meta) this method's signature has no way
+        to receive -- see the class docstring above for where that
+        richer check is actually invoked (cli.py's run_scan(), calling
+        build_liveness_finding() directly, bypassing this class
+        entirely).
         """
         if not events:
             return []

@@ -11,6 +11,28 @@ section 5 (CLI spec) and section 3-2 (registration/execution flow):
 argparse is used per design doc 7-1 ("標準ライブラリの argparse で
 scan/watch/report のサブコマンドを賄えるため、追加依存を避けたい場合は
 argparse を優先してよい") -- chosen here to avoid an extra dependency.
+
+Review-fix note (python-reviewer HIGH, 2026-07-11): liveness previously
+only ran ComplianceDetector-style single-transcript staleness checks via
+DetectorRegistry, never the richer parent-session-correlated
+infer_completion_status() path -- despite liveness.py's own docstring
+claiming "cli.py orchestrates that richer check directly". This module
+now actually does that orchestration: for each discovered subagent
+JSONL, it (a) reads the sibling .meta.json into a SubagentMeta, (b)
+locates the corresponding parent session JSONL by walking up past the
+subagents/ directory component to find <project-dir>/<session-id>.jsonl,
+(c) calls build_liveness_finding() (which calls infer_completion_status())
+to get a Finding whose `judgement` carries the exact
+running/completed/stopped_suspected/unknown 4-value status, and (d)
+surfaces that in the same findings["liveness"] list the CLI/JSON/markdown
+renderers already read from. Because this liveness path needs additional
+context (parent_events, subagent_meta) DetectorRegistry's Detector
+interface does not carry, liveness is intentionally NOT registered
+through DetectorRegistry at all in run_scan(); it is computed directly
+alongside registry.run_all() for the other (compliance) detectors, then
+merged into the same findings dict. --detector liveness/compliance
+filtering is preserved by simply skipping the liveness computation (or
+the registry-based detectors) when excluded.
 """
 
 from __future__ import annotations
@@ -20,16 +42,16 @@ import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
-from agent_log_verifier.detectors.base import DetectorRegistry
+from agent_log_verifier.detectors.base import DetectorRegistry, Finding
 from agent_log_verifier.detectors.compliance import ComplianceDetector
 from agent_log_verifier.detectors.liveness import (
     STALE_THRESHOLD_MINUTES_DEFAULT,
     STOPPED_THRESHOLD_MINUTES_DEFAULT,
-    LivenessDetector,
+    build_liveness_finding,
 )
-from agent_log_verifier.models.events import NormalizedEvent
+from agent_log_verifier.models.events import NormalizedEvent, SubagentMeta
 from agent_log_verifier.parser.claude_code import extract_order_prompt, parse_jsonl
 from agent_log_verifier.report.cli_output import render_cli
 from agent_log_verifier.report.json_output import render_json
@@ -66,36 +88,95 @@ def _discover_transcripts(target: Path) -> tuple[list[Path], list[Path]]:
     return main_sessions, subagent_sessions
 
 
-def _scan_transcript(
-    path: Path,
+def _find_parent_session_jsonl(subagent_jsonl_path: Path) -> Optional[Path]:
+    """Given a subagent transcript path (e.g.
+    <project-dir>/<session-id>/subagents/agent-foo.jsonl, or the nested
+    .../subagents/workflows/wf_<id>/agent-foo.jsonl form), locate the
+    corresponding parent/main session transcript at
+    <project-dir>/<session-id>.jsonl.
+
+    This directory-walking scheme is likewise not specified at
+    pseudocode level by the design doc; implemented per the real project
+    layout confirmed in design doc sections 1 and 10, where a session's
+    subagents live under a directory named after that session's own
+    UUID, itself a sibling of <session-id>.jsonl.
+    """
+    parts = subagent_jsonl_path.parts
+    if "subagents" not in parts:
+        return None
+
+    subagents_index = parts.index("subagents")
+    if subagents_index == 0:
+        return None
+
+    session_dir = Path(*parts[:subagents_index])
+    session_id = session_dir.name
+    candidate = session_dir.parent / f"{session_id}.jsonl"
+    if candidate.is_file():
+        return candidate
+    return None
+
+
+def _find_subagent_meta_path(subagent_jsonl_path: Path) -> Optional[Path]:
+    """A subagent's .meta.json sibling file uses the same stem as its
+    .jsonl transcript (e.g. agent-foo.jsonl -> agent-foo.meta.json),
+    confirmed by design doc section 1-4 and section 10's real-data
+    examples (agent-<id>.jsonl alongside agent-<id>.meta.json)."""
+    candidate = subagent_jsonl_path.with_suffix("").with_suffix(".meta.json")
+    if candidate.is_file():
+        return candidate
+    return None
+
+
+def _load_subagent_meta(meta_path: Optional[Path]) -> SubagentMeta:
+    """Read a .meta.json file into a SubagentMeta. If the file is
+    missing or unreadable, fall back to a minimal SubagentMeta with an
+    'unknown' agentType and no toolUseId -- this degrades gracefully to
+    the 'unknown' completion-status branch rather than crashing the scan
+    (consistent with the project's overall "never raise for malformed
+    input" policy, design doc 2-1/2-3)."""
+    if meta_path is None:
+        return SubagentMeta(agentType="unknown")
+
+    try:
+        import json
+
+        raw = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return SubagentMeta(agentType="unknown")
+
+    if not isinstance(raw, dict):
+        return SubagentMeta(agentType="unknown")
+
+    try:
+        return SubagentMeta.model_validate(raw)
+    except Exception:
+        return SubagentMeta(agentType="unknown")
+
+
+def _scan_compliance(
+    events: list[NormalizedEvent],
     *,
+    order_prompt: Optional[str],
     registry: DetectorRegistry,
-) -> tuple[list[NormalizedEvent], dict[str, list]]:
-    events, warnings = parse_jsonl(path)
-    if warnings:
-        # Design doc 2-1: a ParseWarning must not halt processing; here we
-        # simply continue with whatever events did parse successfully.
-        pass
-    order_prompt = extract_order_prompt(events)
-    findings = registry.run_all(events, order_prompt=order_prompt)
-    return events, findings
+) -> dict[str, list[Finding]]:
+    return registry.run_all(events, order_prompt=order_prompt)
 
 
-def _merge_findings(target: dict[str, list], source: dict[str, list]) -> None:
+def _merge_findings(target: dict[str, list[Finding]], source: dict[str, list[Finding]]) -> None:
     for detector_name, detector_findings in source.items():
         target.setdefault(detector_name, [])
         target[detector_name].extend(detector_findings)
 
 
-def _build_registry(*, stale_minutes: float, stopped_minutes: float, detector_filter: Optional[list[str]]) -> DetectorRegistry:
+def _build_registry(*, detector_filter: Optional[list[str]]) -> DetectorRegistry:
+    """Registers only ComplianceDetector -- liveness is deliberately
+    orchestrated separately in run_scan() (see module docstring) because
+    it needs parent_events/subagent_meta context the Detector interface
+    does not carry.
+    """
     registry = DetectorRegistry()
-    all_detectors = {
-        "compliance": ComplianceDetector(),
-        "liveness": LivenessDetector(
-            stale_threshold_minutes=stale_minutes,
-            stopped_threshold_minutes=stopped_minutes,
-        ),
-    }
+    all_detectors: dict[str, Any] = {"compliance": ComplianceDetector()}
     names_to_register = detector_filter if detector_filter else list(all_detectors.keys())
     for name in names_to_register:
         if name in all_detectors:
@@ -110,29 +191,69 @@ def run_scan(
     stopped_minutes: float = STOPPED_THRESHOLD_MINUTES_DEFAULT,
     detector_filter: Optional[list[str]] = None,
     include_subagents: bool = True,
-) -> tuple[dict[str, int], dict[str, list]]:
+) -> tuple[dict[str, int], dict[str, list[Finding]]]:
     """Design doc 5-1: scan a project directory or single .jsonl file.
     Returns (sessions_summary, findings_by_detector).
     """
-    registry = _build_registry(
-        stale_minutes=stale_minutes,
-        stopped_minutes=stopped_minutes,
-        detector_filter=detector_filter,
-    )
+    detectors_wanted = detector_filter if detector_filter else ["compliance", "liveness"]
+    registry = _build_registry(detector_filter=[d for d in detectors_wanted if d != "liveness"])
+    liveness_wanted = "liveness" in detectors_wanted
 
     main_sessions, subagent_sessions = _discover_transcripts(target)
     if not include_subagents:
         subagent_sessions = []
 
-    all_findings: dict[str, list] = {}
+    all_findings: dict[str, list[Finding]] = {}
+    now = datetime.now(timezone.utc)
 
+    # Pre-parse every main-session transcript once; subagent liveness
+    # correlation below re-uses these parsed events rather than
+    # re-reading a parent JSONL file per subagent.
+    main_session_events: dict[Path, list[NormalizedEvent]] = {}
     for path in main_sessions:
-        _, findings = _scan_transcript(path, registry=registry)
+        events, _warnings = parse_jsonl(path)
+        main_session_events[path] = events
+        order_prompt = extract_order_prompt(events)
+        findings = _scan_compliance(events, order_prompt=order_prompt, registry=registry)
         _merge_findings(all_findings, findings)
 
     for path in subagent_sessions:
-        _, findings = _scan_transcript(path, registry=registry)
+        subagent_events, _warnings = parse_jsonl(path)
+
+        parent_path = _find_parent_session_jsonl(path)
+        if parent_path is not None:
+            parent_events = main_session_events.get(parent_path)
+            if parent_events is None:
+                parent_events, _pw = parse_jsonl(parent_path)
+                main_session_events[parent_path] = parent_events
+        else:
+            parent_events = []
+
+        parent_tool_use_id = None
+        meta_path = _find_subagent_meta_path(path)
+        subagent_meta = _load_subagent_meta(meta_path)
+        if subagent_meta.tool_use_id is not None:
+            parent_tool_use_id = subagent_meta.tool_use_id
+
+        order_prompt = extract_order_prompt(
+            subagent_events,
+            parent_events=parent_events,
+            parent_tool_use_id=parent_tool_use_id,
+        )
+        findings = _scan_compliance(subagent_events, order_prompt=order_prompt, registry=registry)
         _merge_findings(all_findings, findings)
+
+        if liveness_wanted:
+            liveness_finding = build_liveness_finding(
+                agent_label=path.stem,
+                subagent_events=subagent_events,
+                parent_events=parent_events,
+                subagent_meta=subagent_meta,
+                now=now,
+                stale_threshold_minutes=stale_minutes,
+            )
+            all_findings.setdefault("liveness", [])
+            all_findings["liveness"].append(liveness_finding)
 
     sessions = {"main": len(main_sessions), "subagents": len(subagent_sessions)}
     return sessions, all_findings
@@ -143,7 +264,7 @@ def _render(
     fmt: str,
     scan_target: str,
     sessions: dict[str, int],
-    findings: dict[str, list],
+    findings: dict[str, list[Finding]],
 ) -> str:
     if fmt == "json":
         return render_json(scan_target=scan_target, sessions=sessions, findings=findings)

@@ -28,11 +28,15 @@ Thumbs.db
 
 # Real logs / secrets — this tool reads Claude Code transcripts which may
 # contain confidential business data. Never commit real logs, only the
-# synthetic fixtures under tests/fixtures/synthetic_logs/.
+# synthetic fixtures under tests/fixtures/synthetic_logs/ and
+# tests/fixtures/project_layout/ (both are 100% synthetic, hand-authored
+# JSONL/meta.json used by the test suite -- never copies of real logs).
 *.jsonl
 !tests/fixtures/synthetic_logs/**/*.jsonl
+!tests/fixtures/project_layout/**/*.jsonl
 *.meta.json
 !tests/fixtures/synthetic_logs/**/*.meta.json
+!tests/fixtures/project_layout/**/*.meta.json
 .agent-log-verifier/
 config.toml
 .env
