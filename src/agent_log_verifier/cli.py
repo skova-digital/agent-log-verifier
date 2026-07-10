@@ -215,7 +215,13 @@ def _build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--detector", default=None, help="Comma-separated detector names (default: all)")
         sp.add_argument("--stale-minutes", type=float, default=STALE_THRESHOLD_MINUTES_DEFAULT)
         sp.add_argument("--stopped-minutes", type=float, default=STOPPED_THRESHOLD_MINUTES_DEFAULT)
-        sp.add_argument("--include-subagents", action="store_true", default=True)
+        # Review-fix note (python-reviewer [small], 2026-07-11): the
+        # previous `action="store_true", default=True` meant
+        # --include-subagents was a permanent no-op and there was no way
+        # to set it to False at all. BooleanOptionalAction provides both
+        # --include-subagents (explicit true, matching the design doc 5-2
+        # option table's flag name) and --no-include-subagents.
+        sp.add_argument("--include-subagents", action=argparse.BooleanOptionalAction, default=True)
 
     scan_parser = subparsers.add_parser("scan", help="Analyze a project directory or JSONL file once")
     add_common_scan_options(scan_parser)

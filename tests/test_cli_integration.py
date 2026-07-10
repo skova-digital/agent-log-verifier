@@ -77,3 +77,35 @@ def test_scan_command_detector_filter_limits_to_named_detector(capsys):
     payload = json.loads(captured.out)
     assert "compliance" in payload["findings"]
     assert "liveness" not in payload["findings"]
+
+
+def test_scan_command_no_include_subagents_excludes_subagent_sessions(capsys):
+    """--no-include-subagents must actually be settable to False (python-
+    reviewer finding: the flag was previously `action="store_true",
+    default=True`, which meant passing --include-subagents was a no-op
+    and there was no way to turn it off at all). Scanning the project
+    fixture directory (which has a subagents/ subdirectory) with
+    --no-include-subagents must report 0 subagent sessions."""
+    project_dir = FIXTURES_DIR
+
+    exit_code = main(["scan", str(project_dir), "--no-include-subagents", "--format", "json"])
+
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["sessions"]["subagents"] == 0
+    assert payload["sessions"]["main"] > 0
+
+
+def test_scan_command_include_subagents_explicit_true_still_works(capsys):
+    """--include-subagents (explicit true) must still include subagent
+    sessions, i.e. BooleanOptionalAction's explicit-true form is wired up
+    correctly, not just the default."""
+    project_dir = FIXTURES_DIR
+
+    exit_code = main(["scan", str(project_dir), "--include-subagents", "--format", "json"])
+
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["sessions"]["subagents"] > 0
