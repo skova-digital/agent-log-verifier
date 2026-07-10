@@ -7,7 +7,7 @@ threshold defaults).
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Literal, Optional
 
 from agent_log_verifier.detectors.base import Detector, Finding, Severity
@@ -117,8 +117,6 @@ class LivenessDetector(Detector):
         """
         if not events:
             return []
-
-        from datetime import timezone
 
         now = datetime.now(timezone.utc)
         last_event = max(events, key=lambda e: e.timestamp)

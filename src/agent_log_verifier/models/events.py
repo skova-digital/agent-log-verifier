@@ -8,11 +8,11 @@ doc's own implementation note (section 3-1 footnote).
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class LogEventType(str, Enum):
@@ -101,6 +101,20 @@ class NormalizedEvent(BaseModel):
     tool_uses: list[ToolUse] = Field(default_factory=list)
     usage: Optional[Usage] = None
     model: Optional[str] = None  # message.model
+
+    @field_validator("timestamp")
+    @classmethod
+    def _attach_utc_if_naive(cls, value: datetime) -> datetime:
+        """Review-fix note (python-reviewer LOW, 2026-07-11): real Claude
+        Code timestamps use a trailing 'Z' and pydantic already parses
+        those as tz-aware UTC, but if a naive datetime string were ever
+        encountered (no 'Z', no offset), leaving it naive would later
+        raise TypeError the moment detectors/liveness.py subtracts it
+        from an aware `now`. Attach UTC defensively rather than crash.
+        """
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
 
 
 class SubagentMeta(BaseModel):
