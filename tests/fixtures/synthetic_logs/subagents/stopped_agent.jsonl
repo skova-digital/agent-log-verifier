@@ -1,0 +1,2 @@
+{"type":"user","uuid":"w1","timestamp":"2026-01-01T00:00:00Z","sessionId":"s3","agentId":"agent3","message":{"role":"user","content":"架空データの集計処理を行ってください。"}}
+{"type":"assistant","uuid":"w2","timestamp":"2026-01-01T00:00:05Z","sessionId":"s3","agentId":"agent3","message":{"model":"claude-sonnet","content":[{"type":"tool_use","id":"t4","name":"Bash","input":{"command":"echo start"}}]},"usage":{"input_tokens":5,"output_tokens":2}}
