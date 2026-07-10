@@ -9,7 +9,7 @@ carries in v0.1 (design doc 3-2).
 from __future__ import annotations
 
 import re
-from typing import Optional
+from typing import Any, Optional
 
 from agent_log_verifier.detectors.base import Detector, Finding, Severity
 from agent_log_verifier.models.events import NormalizedEvent
@@ -110,7 +110,7 @@ def normalize_path(path: str) -> str:
     return normalized.lower()
 
 
-def path_matches(tool_input: dict, normalized_expected: str) -> bool:
+def path_matches(tool_input: dict[str, Any], normalized_expected: str) -> bool:
     """Check whether a Glob/Read tool_use's `input` dict refers to the
     expected path. Glob calls typically split `pattern` and `path`
     separately (fixture 1: {"pattern": "plan.md", "path": "/tmp/demo"}),

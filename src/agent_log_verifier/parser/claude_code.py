@@ -120,7 +120,8 @@ def parse_line(
 
     raw_user_content, tool_result_dicts, tool_use_dicts = _extract_message_content(raw)
 
-    message = raw.get("message") if isinstance(raw.get("message"), dict) else {}
+    _raw_message = raw.get("message")
+    message: dict[str, Any] = _raw_message if isinstance(_raw_message, dict) else {}
 
     payload: dict[str, Any] = dict(raw)
     payload["raw_user_content"] = raw_user_content

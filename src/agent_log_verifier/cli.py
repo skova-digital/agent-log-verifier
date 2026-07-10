@@ -365,7 +365,12 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
-    return args.func(args)
+    # args.func is set dynamically via set_defaults(func=...) per
+    # subcommand (argparse.Namespace attributes are inherently untyped),
+    # so mypy sees this call as returning Any. Explicitly permitted by
+    # the review-fix instructions to silence via type: ignore rather than
+    # over-engineering a typed dispatch table for a 3-subcommand CLI.
+    return args.func(args)  # type: ignore[no-any-return]
 
 
 if __name__ == "__main__":
