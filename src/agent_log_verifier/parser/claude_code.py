@@ -10,6 +10,19 @@ RawEvent into a NormalizedEvent, routing message.content into
 raw_user_content / tool_results / tool_uses depending on its shape.
 A malformed line produces a ParseWarning and is skipped; it never raises,
 so one bad line does not halt processing of the rest of the transcript.
+
+Review-fix note (python-reviewer CRITICAL / HIGH, 2026-07-11): json.loads()
+on a JSONL line can legally decode to any JSON value (null, a bool, a
+number, a bare string, a bare list), not just an object -- RawEvent's
+`dict[str, Any]` alias is a static-typing convention for the *expected*
+shape, not a runtime guarantee. parse_line() now guards with
+isinstance(raw, dict) up front and turns any non-dict into a ParseWarning
+instead of raising. ParseWarning.reason is also no longer built from
+str(exc) (which pydantic's ValidationError renders with the *raw input
+value* embedded, i.e. it can leak confidential-looking payload contents
+truncated only by luck) -- it is now built from
+exc.errors(include_url=False, include_input=False), which is
+field-name/error-type only.
 """
 
 from __future__ import annotations
@@ -21,6 +34,7 @@ from typing import Any, Optional
 from pydantic import ValidationError
 
 from agent_log_verifier.models.events import (
+    LogEventType,
     NormalizedEvent,
     ParseWarning,
     ToolResult,
@@ -32,7 +46,9 @@ RawEvent = dict[str, Any]
 _EXCERPT_LEN = 100
 
 
-def _extract_message_content(raw: RawEvent) -> tuple[Optional[str], list[dict], list[dict]]:
+def _extract_message_content(
+    raw: RawEvent,
+) -> tuple[Optional[str], list[dict[str, Any]], list[dict[str, Any]]]:
     """Split message.content into (raw_user_content, tool_result_dicts,
     tool_use_dicts) depending on whether it is a string or a list of
     content blocks (design doc 1-1, 1-3).
@@ -50,8 +66,8 @@ def _extract_message_content(raw: RawEvent) -> tuple[Optional[str], list[dict], 
         return content, [], []
 
     if isinstance(content, list):
-        tool_results: list[dict] = []
-        tool_uses: list[dict] = []
+        tool_results: list[dict[str, Any]] = []
+        tool_uses: list[dict[str, Any]] = []
         for block in content:
             if not isinstance(block, dict):
                 continue
@@ -65,13 +81,43 @@ def _extract_message_content(raw: RawEvent) -> tuple[Optional[str], list[dict], 
     return None, [], []
 
 
-def parse_line(raw: RawEvent, *, line_number: int) -> tuple[Optional[NormalizedEvent], Optional[ParseWarning]]:
+def _summarize_validation_error(exc: ValidationError) -> str:
+    """Build a ParseWarning.reason string that names the failing
+    field(s) and error type(s) only, with no raw input values embedded
+    (python-reviewer HIGH: str(exc) on a pydantic ValidationError embeds
+    the actual offending input value, which may be confidential).
+    """
+    parts = []
+    for error in exc.errors(include_url=False, include_input=False):
+        loc = ".".join(str(p) for p in error["loc"]) or "(root)"
+        parts.append(f"{loc}: {error['type']}")
+    summary = "; ".join(parts) if parts else "validation error (no field detail available)"
+    return summary[:_EXCERPT_LEN]
+
+
+def parse_line(
+    raw: Any, *, line_number: int
+) -> tuple[Optional[NormalizedEvent], Optional[ParseWarning]]:
     """Convert one RawEvent dict into a NormalizedEvent.
 
     Returns (event, None) on success, or (None, ParseWarning) if the line
-    is missing a required field or otherwise fails validation. Never
-    raises for malformed input (design doc 2-1, 2-3).
+    is missing a required field, is not even a JSON object, or otherwise
+    fails validation. Never raises for malformed input (design doc 2-1,
+    2-3).
+
+    `raw` is typed Any (not RawEvent) because a JSONL line can decode to
+    any JSON value at runtime; the isinstance check below is what
+    actually narrows it to a dict before any .get() calls happen.
     """
+    if not isinstance(raw, dict):
+        excerpt = json.dumps(raw, ensure_ascii=False)[:_EXCERPT_LEN]
+        warning = ParseWarning(
+            line_number=line_number,
+            raw_line_excerpt=excerpt,
+            reason=f"top-level JSON value is not an object (got {type(raw).__name__})",
+        )
+        return None, warning
+
     raw_user_content, tool_result_dicts, tool_use_dicts = _extract_message_content(raw)
 
     message = raw.get("message") if isinstance(raw.get("message"), dict) else {}
@@ -91,7 +137,7 @@ def parse_line(raw: RawEvent, *, line_number: int) -> tuple[Optional[NormalizedE
         warning = ParseWarning(
             line_number=line_number,
             raw_line_excerpt=excerpt,
-            reason=str(exc),
+            reason=_summarize_validation_error(exc),
         )
         return None, warning
 
@@ -167,9 +213,16 @@ def extract_order_prompt(
     subagent's own JSONL holds the order prompt verbatim. If that cannot be
     found (e.g. analyzing a lone parent session), fall back to the parent
     session's corresponding Agent/Task tool_use.input.prompt field.
+
+    Review-fix note (code-reviewer MEDIUM, 2026-07-11): the match is now
+    gated on `event.type == LogEventType.USER` explicitly, not merely on
+    `raw_user_content` being truthy. Design doc 1-1 specifically calls out
+    the *first user event*; checking type as well as content keeps the
+    match anchored to that design intent rather than to an incidental
+    attribute value on some other event type.
     """
     for event in subagent_events:
-        if event.raw_user_content:
+        if event.type == LogEventType.USER and event.raw_user_content:
             return event.raw_user_content
 
     if parent_events is not None and parent_tool_use_id is not None:

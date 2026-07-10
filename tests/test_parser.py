@@ -12,7 +12,11 @@ from pathlib import Path
 import pytest
 
 from agent_log_verifier.models.events import LogEventType, ParseWarning
-from agent_log_verifier.parser.claude_code import parse_jsonl, parse_line
+from agent_log_verifier.parser.claude_code import (
+    extract_order_prompt,
+    parse_jsonl,
+    parse_line,
+)
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "synthetic_logs"
 
@@ -137,3 +141,110 @@ def test_parse_jsonl_reads_all_lines_and_skips_malformed():
 
     assert len(events) == 5
     assert warnings == []
+
+
+@pytest.mark.parametrize(
+    "non_dict_json_line",
+    ["null", "true", "42", '"a plain string"', "[1, 2, 3]"],
+)
+def test_parse_jsonl_handles_non_dict_top_level_json_without_crashing(tmp_path, non_dict_json_line):
+    """A JSONL line that decodes successfully but is not a JSON object
+    (e.g. `null`, `true`, a bare number, a bare string, or a bare array)
+    must not raise AttributeError/TypeError when parse_line/parse_jsonl
+    tries to call .get() on it. It must produce a ParseWarning for that
+    line and let the rest of the file parse normally (python-reviewer
+    CRITICAL finding)."""
+    path = tmp_path / "non_dict_lines.jsonl"
+    good_line = (
+        '{"type":"user","uuid":"g1","timestamp":"2026-01-01T00:00:00Z",'
+        '"sessionId":"sX","message":{"role":"user","content":"hello"}}'
+    )
+    path.write_text(f"{non_dict_json_line}\n{good_line}\n", encoding="utf-8")
+
+    events, warnings = parse_jsonl(path)
+
+    assert len(events) == 1
+    assert events[0].uuid == "g1"
+    assert len(warnings) == 1
+    assert warnings[0].line_number == 1
+
+
+def test_parse_line_handles_non_dict_raw_without_crashing():
+    """parse_line itself (not just parse_jsonl) must not crash when given
+    a non-dict RawEvent, since RawEvent's type alias (dict[str, Any]) is
+    only a static-typing convention -- json.loads() can hand back any
+    JSON-decodable value at runtime."""
+    event, warning = parse_line(None, line_number=3)  # type: ignore[arg-type]
+
+    assert event is None
+    assert warning is not None
+    assert warning.line_number == 3
+
+
+def test_parse_warning_reason_does_not_leak_raw_exception_string():
+    """ParseWarning.reason must not contain the raw pydantic exception
+    string (which can embed confidential-looking input values via
+    str(exc)); it must be a summary built from exc.errors(include_url=False,
+    include_input=False) -- field name and error type only (python-reviewer
+    HIGH finding)."""
+    raw = {
+        "type": "user",
+        # uuid omitted (required) -- and a fake "secret-looking" field
+        # value elsewhere in the payload, to prove it doesn't leak through.
+        "timestamp": "2026-01-01T00:00:00Z",
+        "sessionId": "s99",
+        "cwd": "C:\\Users\\SomeUser\\super-secret-project-name\\confidential.md",
+    }
+
+    event, warning = parse_line(raw, line_number=1)
+
+    assert event is None
+    assert warning is not None
+    assert "super-secret-project-name" not in warning.reason
+    assert "confidential.md" not in warning.reason
+    # The summary should still name the missing field so it's useful for
+    # debugging, without embedding raw values.
+    assert "uuid" in warning.reason
+
+
+def test_extract_order_prompt_only_considers_user_type_events():
+    """extract_order_prompt must only look at events whose `type` is
+    LogEventType.USER -- code-reviewer MEDIUM finding that the previous
+    implementation only checked `raw_user_content` truthiness, which
+    could in principle match a non-user event carrying a stray
+    raw_user_content-shaped value. This test constructs an assistant
+    event with a suspicious raw_user_content-like attribute set directly
+    to prove the type check is what gates the match, not truthiness
+    alone."""
+    events = []
+
+    # A non-user event that (abnormally) has raw_user_content set --
+    # constructed directly via model_construct to bypass normal parsing
+    # and force the exact adversarial condition under test.
+    from agent_log_verifier.models.events import NormalizedEvent
+
+    fake_assistant_event = NormalizedEvent.model_construct(
+        type=LogEventType.ASSISTANT,
+        uuid="a1",
+        timestamp=__import__("datetime").datetime(2026, 1, 1, tzinfo=__import__("datetime").timezone.utc),
+        session_id="s1",
+        raw_user_content="this should NOT be picked up as the order prompt",
+    )
+    events.append(fake_assistant_event)
+
+    real_user_event, warning = parse_line(
+        {
+            "type": "user",
+            "uuid": "u1",
+            "timestamp": "2026-01-01T00:00:01Z",
+            "sessionId": "s1",
+            "message": {"role": "user", "content": "this IS the real order prompt"},
+        },
+        line_number=1,
+    )
+    assert warning is None
+    events.append(real_user_event)
+
+    prompt = extract_order_prompt(events)
+
+    assert prompt == "this IS the real order prompt"
