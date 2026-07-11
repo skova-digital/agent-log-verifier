@@ -14,7 +14,7 @@ def render_cli(
     scan_target: str,
     sessions: dict[str, int],
     findings: dict[str, list[Finding]],
-    version: str = "0.1",
+    version: str = "0.2",
 ) -> str:
     """Design doc 5-3 CLI sample: header, per-detector Finding blocks, and
     a trailing summary line counting warning/critical/info Findings.

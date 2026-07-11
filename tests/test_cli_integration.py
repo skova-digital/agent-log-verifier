@@ -79,7 +79,7 @@ def test_scan_command_default_format_is_human_readable_cli(capsys):
 
     assert exit_code == 0
     captured = capsys.readouterr()
-    assert "agent-log-verifier v0.1" in captured.out
+    assert "agent-log-verifier v0.2" in captured.out
     assert "[COMPLIANCE]" in captured.out
     assert "summary:" in captured.out
 
