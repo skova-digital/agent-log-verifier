@@ -297,6 +297,43 @@ def test_infer_completion_completed_via_final_response_shape():
     assert status == "completed"
 
 
+def test_build_liveness_finding_message_names_the_auto_verification_evidence():
+    """The dashboard's 詳細 column must show HOW a completion was
+    auto-verified (社長: 「修正したなら、それをわかるようにブラウザの方を
+    修正してほしい」) -- a notification-matched completion says so in
+    plain words."""
+    subagent_events, sub_warnings = parse_jsonl(FIXTURES_DIR / "subagents" / "stopped_agent.jsonl")
+    assert sub_warnings == []
+
+    meta = SubagentMeta(agentType="research", toolUseId="toolu_dummy_001")
+    now = subagent_events[-1].timestamp + timedelta(minutes=20)
+
+    notification_text = (
+        "<task-notification>\n<task-id>agent3</task-id>\n"
+        "<status>completed</status>\n</task-notification>"
+    )
+    parent_event = _parse_single_event(
+        {
+            "type": "user",
+            "uuid": "ev1",
+            "timestamp": (now - timedelta(minutes=1)).isoformat(),
+            "sessionId": "s3-parent",
+            "message": {"role": "user", "content": notification_text},
+        }
+    )
+
+    finding = build_liveness_finding(
+        agent_label="agent-evidence",
+        subagent_events=subagent_events,
+        parent_events=[parent_event],
+        subagent_meta=meta,
+        now=now,
+    )
+
+    assert finding.judgement == "completed"
+    assert "完了通知の受領をログで自動確認" in finding.message
+
+
 def test_infer_completion_mid_flight_shape_stays_stopped_suspected():
     """The shape correction must NOT fire for a transcript that died
     awaiting a tool result (last assistant event still carries tool_use):

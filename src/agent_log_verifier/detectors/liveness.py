@@ -20,6 +20,12 @@ STOPPED_THRESHOLD_MINUTES_DEFAULT = 15
 
 CompletionStatus = Literal["running", "completed", "stopped_suspected", "unknown"]
 
+# HOW a "completed" verdict was reached -- surfaced on the dashboard so
+# the operator can see the auto-verification working ("修正したなら、
+# それをわかるようにブラウザの方を修正してほしい"). None for the three
+# non-completed statuses.
+CompletionEvidence = Literal["parent_tool_result", "task_notification", "final_response_shape"]
+
 
 def is_running(
     subagent_events: list[NormalizedEvent],
@@ -102,14 +108,14 @@ def _ended_with_final_response(subagent_events: list[NormalizedEvent]) -> bool:
     return False
 
 
-def infer_completion_status(
+def infer_completion(
     *,
     subagent_events: list[NormalizedEvent],
     parent_events: list[NormalizedEvent],
     subagent_meta: SubagentMeta,
     now: datetime,
     stale_threshold_minutes: float = STALE_THRESHOLD_MINUTES_DEFAULT,
-) -> CompletionStatus:
+) -> tuple[CompletionStatus, CompletionEvidence | None]:
     """Design doc 4-2, extended with two zero-cost auto-corrections:
 
     1. parent tool_result matching subagent_meta.tool_use_id (original)
@@ -118,12 +124,15 @@ def infer_completion_status(
     3. transcript shape: ends with a final no-tool assistant response
        (see _ended_with_final_response)
 
-    Any one of these counts as "completed". Only when none applies does
-    the status fall through to stopped_suspected (correlatable) or
-    unknown (no tool_use_id AND no shape/notification evidence).
+    Any one of these counts as "completed", and WHICH one fired is
+    returned as the second tuple element so the dashboard can show the
+    auto-verification at work. Only when none applies does the status
+    fall through to stopped_suspected (correlatable) or unknown (no
+    tool_use_id AND no shape/notification evidence), both with evidence
+    None.
     """
     if is_running(subagent_events, now=now, stale_threshold_minutes=stale_threshold_minutes):
-        return "running"
+        return "running", None
 
     corresponding_tool_use_id = subagent_meta.tool_use_id
     if corresponding_tool_use_id is not None:
@@ -133,20 +142,40 @@ def infer_completion_status(
             for tr in event.tool_results
         )
         if parent_tool_result_found:
-            return "completed"
+            return "completed", "parent_tool_result"
 
     agent_id = next((e.agent_id for e in subagent_events if e.agent_id), None)
     if _parent_has_task_notification(
         parent_events, agent_id=agent_id, tool_use_id=corresponding_tool_use_id
     ):
-        return "completed"
+        return "completed", "task_notification"
 
     if _ended_with_final_response(subagent_events):
-        return "completed"
+        return "completed", "final_response_shape"
 
     if corresponding_tool_use_id is None:
-        return "unknown"
-    return "stopped_suspected"
+        return "unknown", None
+    return "stopped_suspected", None
+
+
+def infer_completion_status(
+    *,
+    subagent_events: list[NormalizedEvent],
+    parent_events: list[NormalizedEvent],
+    subagent_meta: SubagentMeta,
+    now: datetime,
+    stale_threshold_minutes: float = STALE_THRESHOLD_MINUTES_DEFAULT,
+) -> CompletionStatus:
+    """Status-only view of infer_completion() for callers that do not
+    need the evidence channel (kept as the stable public name)."""
+    status, _evidence = infer_completion(
+        subagent_events=subagent_events,
+        parent_events=parent_events,
+        subagent_meta=subagent_meta,
+        now=now,
+        stale_threshold_minutes=stale_threshold_minutes,
+    )
+    return status
 
 
 # CompletionStatus -> Finding severity. "running" and "completed" are the
@@ -170,6 +199,16 @@ _CLI_MARKER_BY_STATUS: dict[CompletionStatus, str] = {
     "unknown": "UNKNOWN",
 }
 
+# Human-readable phrasing of HOW a completion was auto-verified. Shown
+# verbatim in the CLI output and the dashboard's 詳細 column -- this is
+# the visible face of the zero-token auto-correction, so it names the
+# checked artifact in plain words rather than internal field names.
+_EVIDENCE_LABEL: dict[CompletionEvidence, str] = {
+    "parent_tool_result": "完了報告の受領をログで自動確認",
+    "task_notification": "完了通知の受領をログで自動確認",
+    "final_response_shape": "最終報告で正常終了（ログの形を自動確認）",
+}
+
 
 def build_liveness_finding(
     *,
@@ -189,7 +228,7 @@ def build_liveness_finding(
     own docstring). cli.py calls this once per discovered subagent after
     correlating its parent session and reading its .meta.json.
     """
-    status = infer_completion_status(
+    status, evidence = infer_completion(
         subagent_events=subagent_events,
         parent_events=parent_events,
         subagent_meta=subagent_meta,
@@ -211,11 +250,15 @@ def build_liveness_finding(
         elapsed_note = f"  最終更新: {elapsed_minutes}分前"
 
     if status == "stopped_suspected":
-        message = f"{marker} {agent_label} ({subagent_meta.agent_type}){elapsed_note}  [!] stopped_suspected"
+        message = (
+            f"{marker} {agent_label} ({subagent_meta.agent_type}){elapsed_note}"
+            "  完了報告・完了通知・正常終了の形いずれもログに無し"
+        )
     elif status == "unknown":
         message = f"{marker} {agent_label} ({subagent_meta.agent_type}){elapsed_note}  完了推測不能（toolUseId 欠落）"
     elif status == "completed":
-        message = f"{marker} {agent_label} ({subagent_meta.agent_type}){elapsed_note}  親セッション側で完了確認済み"
+        assert evidence is not None  # infer_completion always pairs completed with evidence
+        message = f"{marker} {agent_label} ({subagent_meta.agent_type}){elapsed_note}  {_EVIDENCE_LABEL[evidence]}"
     else:  # running
         message = f"{marker} {agent_label} ({subagent_meta.agent_type}){elapsed_note}  実行中"
 

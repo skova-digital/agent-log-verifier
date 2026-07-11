@@ -86,10 +86,14 @@ _DEFAULT_VISIBLE_ROWS = 20
 # on a malformed or future-reworded message.
 _LIVENESS_MESSAGE_RE = re.compile(r"^\S+\s+(?P<agent_label>.+?)\s+\((?P<agent_type>[^()]+)\)\s{2}")
 
-# Only stopped_suspected messages embed an elapsed-minutes figure (see
-# build_liveness_finding()'s status branches); this regex only needs to
-# match that one tail shape.
+# Every status message now embeds an elapsed-minutes figure when the
+# transcript has any events (see build_liveness_finding()'s
+# elapsed_note); this regex extracts it for the 最終更新 column.
 _ELAPSED_MINUTES_RE = re.compile(r"最終更新:\s*(?P<minutes>\d+)分前")
+
+# Strips the leading elapsed-time note off the message tail when
+# building the 詳細 column (the 最終更新 column already shows it).
+_DETAIL_ELAPSED_PREFIX_RE = re.compile(r"^最終更新:\s*\d+分前\s*")
 
 # Display bucket -> (badge CSS class, human label). Liveness's 4
 # CompletionStatus values (running/completed/stopped_suspected/unknown)
@@ -98,7 +102,10 @@ _ELAPSED_MINUTES_RE = re.compile(r"最終更新:\s*(?P<minutes>\d+)分前")
 # to neutral gray) by elapsed time -- see module docstring point 2.
 _LIVENESS_DISPLAY_STYLE: dict[str, tuple[str, str]] = {
     "running": ("info", "実行中"),
-    "completed": ("ok", "完了"),
+    # The check mark is the visible face of the zero-token auto-
+    # verification (GitHub-Actions idiom: green check = verified done,
+    # not merely "not running").
+    "completed": ("ok", "✓ 完了"),
     "stopped_recent": ("warn", "停止疑い"),
     "stopped_stale": ("muted", "終了（推定）"),
     "unknown": ("muted", "判定不能"),
@@ -111,11 +118,14 @@ _LIVENESS_DISPLAY_STYLE: dict[str, tuple[str, str]] = {
 # actionable); every status answers both questions in one sentence each.
 _LIVENESS_STATUS_GUIDE: dict[str, str] = {
     "running": "いま作業中です。対応は不要です。",
-    "completed": "作業を終え、結果が親セッションに返っています。対応は不要です。",
+    "completed": (
+        "作業の終了をログから自動確認済みです（完了報告の受領・完了通知の受領・"
+        "最終報告で終わる形、のいずれかを照合）。対応は不要です。"
+    ),
     "stopped_recent": (
-        "完了の記録がないまま更新が止まっています。多くは無害（完了報告の照合が"
-        "取れなかっただけ）ですが、作業を任せた直後なら「確認依頼をコピー」で "
-        "Claude に確認してください。"
+        "完了報告・完了通知・正常終了の形のどれもログに見つからないまま更新が"
+        "止まっています。自動確認をすり抜けた本物の停止の可能性が高いので、"
+        "該当セッションの Claude を開いて様子を見てください。"
     ),
     "stopped_stale": "過去の実行です。対応は不要です。",
     "unknown": "完了を確かめる手がかりがログにない実行です。基本的に対応は不要です。",
@@ -131,7 +141,7 @@ _COMPLIANCE_STATUS_GUIDE: dict[str, str] = {
     "遵守": "指示どおりに実行されたことを確認できました。対応は不要です。",
     "逸脱疑い": (
         "指示と実際の行動に食い違いの可能性を機械検出しました。誤検知も多いため、"
-        "気になるものだけ「確認依頼をコピー」で Claude に確認してください。"
+        "気になるものだけ該当セッションで確認してください。"
     ),
     "判定不能": "機械では判定しきれなかったものです。急ぎの対応は不要です。",
 }
@@ -145,6 +155,7 @@ class _LivenessRow:
     agent_type: str
     judgement: str  # detector's original 4-value CompletionStatus, unmodified
     message: str
+    detail: str  # explanation tail only -- the 詳細 column (see _parse_liveness_finding)
     elapsed_minutes: int | None  # None when judgement carries no elapsed-time figure (see module docstring)
 
     @property
@@ -189,11 +200,20 @@ def _parse_liveness_finding(finding: Finding) -> _LivenessRow:
     if elapsed_match:
         elapsed_minutes = int(elapsed_match.group("minutes"))
 
+    # The 詳細 column shows ONLY the explanation tail of the CLI message.
+    # Everything before it (marker, agent id, agent type, 最終更新) is
+    # already its own column, and repeating it pushed the one genuinely
+    # new piece of information -- the auto-verification evidence -- past
+    # the cell's ellipsis, i.e. invisible exactly when it mattered.
+    detail = finding.message[match.end() :] if match else finding.message
+    detail = _DETAIL_ELAPSED_PREFIX_RE.sub("", detail, count=1).strip()
+
     return _LivenessRow(
         agent_label=agent_label,
         agent_type=agent_type,
         judgement=finding.judgement or "unknown",
         message=finding.message,
+        detail=detail or finding.message,
         elapsed_minutes=elapsed_minutes,
     )
 
@@ -300,7 +320,7 @@ def _render_liveness_rows(rows: list[_LivenessRow]) -> str:
             f"<td>{_esc(row.agent_type)}</td>"
             f'<td><span class="badge badge-{css_class}" title="{_esc(guide)}">{spinner}{_esc(label)}</span></td>'
             f"<td>{_esc(_elapsed_label(row))}</td>"
-            f"{_msg_cell(row.message)}"
+            f"{_msg_cell(row.detail)}"
             f"</tr>"
         )
     return "\n".join(out)
@@ -456,7 +476,17 @@ main { max-width: 1100px; margin: 0 auto; padding: 1.5rem; }
   margin-bottom: 1.5rem;
 }
 
-.lead { color: var(--muted); font-size: 0.925rem; margin: 0 0 1rem; }
+.lead { color: var(--muted); font-size: 0.925rem; margin: 0 0 0.5rem; }
+.auto-verified-count { color: var(--ok); font-weight: 600; }
+.auto-verify-note {
+  color: var(--muted);
+  font-size: 0.8rem;
+  margin: 0 0 1rem;
+  padding: 0.5rem 0.75rem;
+  background: var(--ok-bg);
+  border-radius: 6px;
+  display: inline-block;
+}
 .toolbar {
   display: flex;
   align-items: center;
@@ -847,10 +877,13 @@ def _build_sections(
     liveness_html = f"""
     <section id="tab-panel-liveness" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-liveness">
       <p class="lead">対象: {_esc(session_desc)}（計{total_sessions}）。
-        実行中={liveness_bucket_counts['running']} / 完了={liveness_bucket_counts['completed']} /
+        実行中={liveness_bucket_counts['running']} /
+        <span class="auto-verified-count">✓ 完了={liveness_bucket_counts['completed']}（自動確認済み）</span> /
         停止疑い={liveness_bucket_counts['stopped_recent']} / 終了（推定）={liveness_bucket_counts['stopped_stale']} /
         判定不能={liveness_bucket_counts['unknown']}。
         実行中のエージェントは常に最上部に表示されます。</p>
+      <p class="auto-verify-note">完了はログの終了記録（完了報告の受領・完了通知の受領・最終報告で終わる形）を
+        照合して自動判定しています。AI への問い合わせは行いません。根拠は各行の「詳細」列に表示されます。</p>
       <div class="toolbar">
         <button id="toggle-show-stale" class="btn-ghost" type="button" aria-pressed="false">終了（推定）も表示</button>
       </div>
