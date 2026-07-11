@@ -123,15 +123,24 @@ def build_liveness_finding(
     last_event = max(subagent_events, key=lambda e: e.timestamp) if subagent_events else None
     marker = _CLI_MARKER_BY_STATUS[status]
 
-    if status == "stopped_suspected" and last_event is not None:
+    # Every status carries the last-activity age when it is knowable --
+    # the dashboard's 最終更新 column reads it from this message, and a
+    # completed/unknown row with no timestamp renders as an uninformative
+    # "-" (monitoring-UI research: relative timestamps on every row are
+    # the norm; see 2026-07-11_monitoring-ui-patterns.md).
+    elapsed_note = ""
+    if last_event is not None:
         elapsed_minutes = int((now - last_event.timestamp).total_seconds() // 60)
-        message = f"{marker} {agent_label} ({subagent_meta.agent_type})  最終更新: {elapsed_minutes}分前  [!] stopped_suspected"
+        elapsed_note = f"  最終更新: {elapsed_minutes}分前"
+
+    if status == "stopped_suspected":
+        message = f"{marker} {agent_label} ({subagent_meta.agent_type}){elapsed_note}  [!] stopped_suspected"
     elif status == "unknown":
-        message = f"{marker} {agent_label} ({subagent_meta.agent_type})  完了推測不能（toolUseId 欠落）"
+        message = f"{marker} {agent_label} ({subagent_meta.agent_type}){elapsed_note}  完了推測不能（toolUseId 欠落）"
     elif status == "completed":
-        message = f"{marker} {agent_label} ({subagent_meta.agent_type})  親セッション側で完了確認済み"
+        message = f"{marker} {agent_label} ({subagent_meta.agent_type}){elapsed_note}  親セッション側で完了確認済み"
     else:  # running
-        message = f"{marker} {agent_label} ({subagent_meta.agent_type})  実行中"
+        message = f"{marker} {agent_label} ({subagent_meta.agent_type}){elapsed_note}  実行中"
 
     return Finding(
         rule_id="LIVENESS-001",

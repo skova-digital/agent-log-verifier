@@ -137,11 +137,20 @@ class _LivenessRow:
     @property
     def is_default_visible(self) -> bool:
         """True if this row appears in the default (non-"show all")
-        view. Only the demoted stopped_stale bucket is hidden by
-        default -- everything else (running/completed/stopped_recent/
-        unknown) is always shown, since those are exactly the states
-        worth a glance ("本当に今疑うべきもの" per the request)."""
-        return self.display_bucket != "stopped_stale"
+        view. Monitoring-UI convention (monitoring-ui-patterns research):
+        the default view is time-scoped -- running agents always show,
+        and anything else shows only if it was active within the last
+        24 hours. A 41-day-old "完了" or workflow-remnant "判定不能" is
+        history, not status, and lives behind the show-all toggle. Rows
+        whose age is unknowable stay visible (fail open, same stance as
+        _is_within_minutes)."""
+        if self.judgement == "running":
+            return True
+        if self.display_bucket == "stopped_stale":
+            return False
+        if self.elapsed_minutes is None:
+            return True
+        return self.elapsed_minutes <= 24 * 60
 
 
 def _parse_liveness_finding(finding: Finding) -> _LivenessRow:
@@ -219,9 +228,17 @@ def _json_for_script_tag(value: object) -> str:
 
 
 def _elapsed_label(row: _LivenessRow) -> str:
-    if row.elapsed_minutes is None:
+    """Human-scale relative time: minutes only reads well for the first
+    couple of hours; "59239分前" is noise where "41日前" is information.
+    """
+    minutes = row.elapsed_minutes
+    if minutes is None:
         return "-"
-    return f"{row.elapsed_minutes}分前"
+    if minutes < 120:
+        return f"{minutes}分前"
+    if minutes < 48 * 60:
+        return f"{minutes // 60}時間前"
+    return f"{minutes // (24 * 60)}日前"
 
 
 def _msg_cell(message: str) -> str:
@@ -246,13 +263,15 @@ def _render_liveness_rows(rows: list[_LivenessRow]) -> str:
         css_class, label = _LIVENESS_DISPLAY_STYLE.get(bucket, ("muted", bucket))
         default_visible_flag = "1" if row.is_default_visible else "0"
         page_hidden = "1" if i >= _DEFAULT_VISIBLE_ROWS else "0"
+        # GitHub-Actions-style running indicator: a spinner IS the state.
+        spinner = '<span class="spinner"></span>' if bucket == "running" else ""
         out.append(
             f'<tr class="liveness-row" data-bucket="{_esc(bucket)}" '
             f'data-default-visible="{default_visible_flag}" data-page-hidden="{page_hidden}" '
             f'data-row-index="{i}">'
             f"<td>{_esc(row.agent_label)}</td>"
             f"<td>{_esc(row.agent_type)}</td>"
-            f'<td><span class="badge badge-{css_class}">{_esc(label)}</span></td>'
+            f'<td><span class="badge badge-{css_class}">{spinner}{_esc(label)}</span></td>'
             f"<td>{_esc(_elapsed_label(row))}</td>"
             f"{_msg_cell(row.message)}"
             f"</tr>"
@@ -368,6 +387,20 @@ main { max-width: 1100px; margin: 0 auto; padding: 1.5rem; }
 }
 .hero-allclear .dot {
   width: 14px; height: 14px; border-radius: 999px; background: var(--ok); flex: none;
+}
+.hero-attention {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn);
+  border-radius: 10px;
+  padding: 1rem 1.25rem;
+  margin-bottom: 1.5rem;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  font-weight: 700;
+}
+.hero-attention .dot {
+  width: 14px; height: 14px; border-radius: 999px; background: var(--warn); flex: none;
 }
 @media (max-width: 640px) {
   .hero { grid-template-columns: 1fr; }
@@ -485,6 +518,25 @@ td.msg { color: var(--muted); max-width: 1px; width: 45%; }
 .badge-bad { background: var(--bad-bg); color: var(--bad); }
 .badge-info { background: var(--info-bg); color: var(--info); }
 .badge-muted { background: #eef1f5; color: var(--muted); }
+.spinner {
+  display: inline-block;
+  width: 9px; height: 9px;
+  border: 2px solid var(--info);
+  border-top-color: transparent;
+  border-radius: 999px;
+  margin-right: 0.35rem;
+  vertical-align: -1px;
+  animation: alv-spin 0.8s linear infinite;
+}
+@keyframes alv-spin { to { transform: rotate(360deg); } }
+/* Monitoring-UI convention: IDs in monospace, all figures tabular so
+   columns of timestamps/counts align vertically while live-updating. */
+table.rec td:first-child {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.82rem;
+}
+table.rec td { font-variant-numeric: tabular-nums; }
+.hero-card .v { font-variant-numeric: tabular-nums; }
 footer.site {
   text-align: center;
   color: var(--muted);
@@ -671,12 +723,24 @@ def _compute_hero_metrics(
 
 def _render_hero_html(*, metrics: _HeroMetrics, generated_at: datetime, now: datetime) -> str:
     elapsed_seconds = max(0, int((now - generated_at).total_seconds()))
-    all_clear_html = ""
     if metrics.is_all_clear:
         all_clear_html = """
         <div class="hero-allclear"><span class="dot"></span>問題なし -- 直近1時間の新規逸脱疑い、
           直近2時間以内の停止疑いともにゼロです。</div>
         """
+    else:
+        # Statuspage-style banners state the condition in BOTH directions:
+        # an amber "attention" banner when something needs a look, not
+        # just a green one when nothing does.
+        parts: list[str] = []
+        if metrics.new_deviation_count > 0:
+            parts.append(f"直近1時間の新規逸脱疑い {metrics.new_deviation_count}件")
+        if metrics.stopped_recent_count > 0:
+            parts.append(f"直近2時間以内の停止疑い {metrics.stopped_recent_count}件")
+        all_clear_html = (
+            '<div class="hero-attention"><span class="dot"></span>'
+            f"要確認 -- {'、'.join(parts)}</div>"
+        )
     return f"""
     {all_clear_html}
     <div class="hero">

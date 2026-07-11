@@ -83,6 +83,14 @@ def _discover_transcripts(target: Path) -> tuple[list[Path], list[Path]]:
 
     for jsonl_path in sorted(target.glob("**/*.jsonl")):
         if "subagents" in jsonl_path.parts:
+            # Workflow run directories keep an orchestration journal
+            # (subagents/workflows/wf_<id>/journal.jsonl) alongside the
+            # agent-*.jsonl transcripts. It is bookkeeping, not an agent
+            # -- counting it produced ghost "journal (unknown)" liveness
+            # rows on the dashboard (observed on the 2026-07-11 real
+            # scan: 9 such rows).
+            if jsonl_path.stem == "journal":
+                continue
             subagent_sessions.append(jsonl_path)
         else:
             main_sessions.append(jsonl_path)
