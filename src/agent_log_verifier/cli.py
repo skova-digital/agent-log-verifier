@@ -156,13 +156,60 @@ def _load_subagent_meta(meta_path: Path | None) -> SubagentMeta:
         return SubagentMeta(agentType="unknown")
 
 
+def _latest_event_timestamp(events: list[NormalizedEvent]) -> datetime | None:
+    """[Coordinator addition, 2026-07-11 UI-redesign request]: compliance
+    Findings carry no timestamp of their own (Finding's schema in
+    detectors/base.py has no such field, and this module must not modify
+    detectors/ or parser/ per the request's own constraint). The
+    dashboard's "直近24時間のみ表示" default for compliance findings needs
+    *some* notion of "when did this finding happen" to filter by, so this
+    reads it off the same event list the finding was computed from
+    instead: the latest timestamp among the turn-segment (main session)
+    or subagent transcript events that _scan_compliance() was just run
+    against. This is an approximation (a finding technically corresponds
+    to one order-prompt+response exchange, not literally the transcript's
+    very last event), but it is the only signal available without
+    touching Finding's schema, and is accurate enough for "is this recent
+    or old" bucketing.
+    """
+    if not events:
+        return None
+    return max(e.timestamp for e in events)
+
+
+def _tag_findings_with_reference_timestamp(
+    findings: dict[str, list[Finding]],
+    *,
+    reference_timestamp: datetime | None,
+) -> dict[str, list[Finding]]:
+    """Stamps every Finding in `findings` with a `reference_timestamp`
+    extra field (Finding.model_config allows extra fields; see
+    detectors/base.py) via model_copy(update=...), so
+    report/html_output.py can bucket compliance findings into "直近24時間"
+    vs "過去分" without any changes to the Finding schema itself or to
+    detectors/compliance.py. A None reference_timestamp (empty event
+    list, defensively) leaves findings untagged -- html_output.py treats
+    a missing reference_timestamp as "recent" (fail open toward
+    visibility rather than silently hiding an unattributable finding;
+    see html_output.py's _CompliancRow.is_recent).
+    """
+    if reference_timestamp is None:
+        return findings
+    iso_ts = reference_timestamp.isoformat()
+    return {
+        detector_name: [f.model_copy(update={"reference_timestamp": iso_ts}) for f in detector_findings]
+        for detector_name, detector_findings in findings.items()
+    }
+
+
 def _scan_compliance(
     events: list[NormalizedEvent],
     *,
     order_prompt: str | None,
     registry: DetectorRegistry,
 ) -> dict[str, list[Finding]]:
-    return registry.run_all(events, order_prompt=order_prompt)
+    findings = registry.run_all(events, order_prompt=order_prompt)
+    return _tag_findings_with_reference_timestamp(findings, reference_timestamp=_latest_event_timestamp(events))
 
 
 def _merge_findings(target: dict[str, list[Finding]], source: dict[str, list[Finding]]) -> None:

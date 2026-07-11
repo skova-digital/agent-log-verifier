@@ -1,24 +1,39 @@
 """Tests for agent_log_verifier.report.html_output.
 
-[Coordinator addition, 2026-07-11] `alv dashboard` request: "テストは
-ユニット2〜3本（HTML 生成関数が有効な HTML を返す・件数がデータと一致・
-機密ガード不要の確認）+統合1本（dashboard コマンドがファイルを生成する）
--- 速度優先のため v0.1/0.2 級の重装備レビューは不要". Findings are
-constructed directly here (rather than via parse_jsonl + a detector, the
-pattern the rest of this test suite uses) since html_output.py is a pure
-rendering layer over an already-built findings dict -- there is nothing
-transcript-shaped to parse for these cases.
+[Coordinator addition, 2026-07-11, UI-redesign request]: "めっちゃ見づら
+い" feedback against the original data-dump layout drove a rewrite around
+a hero KPI block + tabs + a stopped_suspected display-bucket split (see
+html_output.py's module docstring for the full rationale). These tests
+were rewritten to match: Findings are constructed directly here (rather
+than via parse_jsonl + a detector, the pattern the rest of this test
+suite uses) since html_output.py is a pure rendering layer over an
+already-built findings dict -- there is nothing transcript-shaped to
+parse for these cases.
 """
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, UTC
+
 from agent_log_verifier.detectors.base import Finding, Severity
 from agent_log_verifier.report.html_output import render_fragment_html, render_html
 
+_NOW = datetime(2026, 7, 11, 12, 0, 0, tzinfo=UTC)
 
-def _compliance_finding(rule_id: str, judgement: str, message: str) -> Finding:
+
+def _compliance_finding(
+    rule_id: str, judgement: str, message: str, *, reference_timestamp: datetime | None = _NOW
+) -> Finding:
+    """reference_timestamp defaults to _NOW (i.e. "just happened") since
+    that is cli.py's actual tagging behavior in practice
+    (_tag_findings_with_reference_timestamp stamps every finding); tests
+    that specifically need an *old* finding pass an explicit older
+    timestamp."""
     severity = Severity.INFO if judgement == "遵守" else Severity.WARNING
-    return Finding(rule_id=rule_id, severity=severity, message=message, judgement=judgement)
+    finding = Finding(rule_id=rule_id, severity=severity, message=message, judgement=judgement)
+    if reference_timestamp is None:
+        return finding
+    return finding.model_copy(update={"reference_timestamp": reference_timestamp.isoformat()})
 
 
 def _liveness_finding(*, agent_label: str, agent_type: str, judgement: str, message: str) -> Finding:
@@ -56,8 +71,7 @@ def test_render_html_returns_well_formed_self_contained_html():
 
 def test_render_html_finding_counts_match_input_data():
     """The rendered HTML must contain exactly as many liveness/compliance
-    table rows as Findings were passed in, and the KPI counts must match
-    the judgement breakdown of the input -- "件数がデータと一致"."""
+    table rows as Findings were passed in -- "件数がデータと一致"."""
     compliance_findings = [
         _compliance_finding("COMPLIANCE-001", "遵守", "OK その1"),
         _compliance_finding("COMPLIANCE-001", "逸脱疑い", "NG その1"),
@@ -79,15 +93,161 @@ def test_render_html_finding_counts_match_input_data():
         scan_target="demo/",
         sessions={"main": 2, "subagents": 2},
         findings={"compliance": compliance_findings, "liveness": liveness_findings},
+        generated_at=_NOW,
     )
 
     assert rendered.count('class="compliance-row"') == 3
     assert rendered.count('class="liveness-row"') == 2
-    # KPI cards: 1 遵守, 2 逸脱疑い for compliance; 1 running, 1 stopped_suspected for liveness.
-    assert '<div class="v">1</div><div class="l">遵守</div>' in rendered
-    assert '<div class="v warn">2</div><div class="l">逸脱疑い</div>' in rendered
-    assert '<div class="v">1</div><div class="l">実行中</div>' in rendered
-    assert '<div class="v warn">1</div><div class="l">停止疑い</div>' in rendered
+
+
+def test_render_html_hero_metrics_reflect_running_and_new_deviation_counts():
+    """Hero block's 3 headline numbers -- "走行中 N体" / "直近1時間の新規
+    逸脱疑い N件" / "最終スキャン N秒前" -- must reflect the actual input
+    data: 2 running agents, and exactly 1 of 2 逸脱疑い compliance findings
+    falling inside the 1h "new deviation" window (the other is 3 hours
+    old and must NOT be counted)."""
+    old_deviation = _compliance_finding(
+        "COMPLIANCE-001", "逸脱疑い", "3時間前の逸脱疑い", reference_timestamp=_NOW - timedelta(hours=3)
+    )
+    new_deviation = _compliance_finding(
+        "COMPLIANCE-002", "逸脱疑い", "30分前の逸脱疑い", reference_timestamp=_NOW - timedelta(minutes=30)
+    )
+    liveness_findings = [
+        _liveness_finding(
+            agent_label="agent-a", agent_type="writer", judgement="running", message="RUNNING agent-a (writer)  実行中"
+        ),
+        _liveness_finding(
+            agent_label="agent-b", agent_type="planner", judgement="running", message="RUNNING agent-b (planner)  実行中"
+        ),
+    ]
+
+    rendered = render_html(
+        scan_target="demo/",
+        sessions={"main": 1, "subagents": 2},
+        findings={"compliance": [old_deviation, new_deviation], "liveness": liveness_findings},
+        generated_at=_NOW,
+    )
+
+    assert '<div class="v">2</div>\n        <div class="l">走行中</div>' in rendered
+    assert '<div class="v warn">1</div>\n        <div class="l">直近1時間の新規逸脱疑い</div>' in rendered
+    assert "0秒前" in rendered  # generated_at == the implicit "now" used for hero rendering
+
+
+def test_render_html_shows_all_clear_banner_when_no_issues():
+    """With zero running-but-stale-stopped agents and zero new deviations,
+    a green "問題なし" all-clear banner must appear."""
+    rendered = render_html(
+        scan_target="demo/",
+        sessions={"main": 1, "subagents": 0},
+        findings={"compliance": [], "liveness": []},
+        generated_at=_NOW,
+    )
+
+    # class="hero-allclear" (the rendered element's actual class attribute),
+    # not the bare substring "hero-allclear" -- that substring is also
+    # present in every render as the CSS ruleset's own selector text
+    # (.hero-allclear { ... } in <style>), so a bare "in rendered" check
+    # would pass regardless of whether the element itself is emitted.
+    assert 'class="hero-allclear"' in rendered
+    assert "問題なし" in rendered
+
+
+def test_render_html_does_not_show_all_clear_banner_when_recent_stopped_suspected_exists():
+    """A stopped_suspected agent whose last update was within the 2h
+    "actually worth worrying about" window must suppress the all-clear
+    banner and be shown in warning color (not demoted to gray)."""
+    liveness_findings = [
+        _liveness_finding(
+            agent_label="agent-recent",
+            agent_type="researcher",
+            judgement="stopped_suspected",
+            message="STOPPED? agent-recent (researcher)  最終更新: 45分前  [!] stopped_suspected",
+        )
+    ]
+
+    rendered = render_html(
+        scan_target="demo/",
+        sessions={"main": 1, "subagents": 1},
+        findings={"compliance": [], "liveness": liveness_findings},
+        generated_at=_NOW,
+    )
+
+    # See test_render_html_shows_all_clear_banner_when_no_issues for why
+    # this checks the rendered element's class attribute specifically,
+    # not the bare substring (which the <style> block's own CSS selector
+    # always contains regardless of whether the element is emitted).
+    assert 'class="hero-allclear"' not in rendered
+    assert 'data-bucket="stopped_recent"' in rendered
+    assert "badge-warn" in rendered
+
+
+def test_render_html_demotes_old_stopped_suspected_to_gray_and_hides_by_default():
+    """A stopped_suspected agent whose last update was more than 2h ago
+    must be relabeled "終了（推定）", rendered with the neutral gray badge
+    (not warning color), and hidden from the default view (data-default-
+    visible="0") -- "ほとんどが正常終了" per the request, so it should not
+    dominate the page in warning color."""
+    liveness_findings = [
+        _liveness_finding(
+            agent_label="agent-old",
+            agent_type="researcher",
+            judgement="stopped_suspected",
+            message="STOPPED? agent-old (researcher)  最終更新: 300分前  [!] stopped_suspected",
+        )
+    ]
+
+    rendered = render_html(
+        scan_target="demo/",
+        sessions={"main": 1, "subagents": 1},
+        findings={"compliance": [], "liveness": liveness_findings},
+        generated_at=_NOW,
+    )
+
+    assert 'data-bucket="stopped_stale"' in rendered
+    assert 'data-default-visible="0"' in rendered
+    assert "終了（推定）" in rendered
+    # Must NOT dominate in warning color -- it is in the neutral/muted badge class.
+    assert 'badge-muted">終了（推定）' in rendered
+
+
+def test_render_html_compliance_default_view_excludes_old_deviations():
+    """Per the request, the compliance tab's default view is 逸脱疑い
+    findings from the last 24h only; an older 逸脱疑い finding must still
+    be present in the DOM (for the "過去分も表示" toggle to reveal) but
+    marked data-recent="0"."""
+    old_deviation = _compliance_finding(
+        "COMPLIANCE-001", "逸脱疑い", "2日前の逸脱疑い", reference_timestamp=_NOW - timedelta(days=2)
+    )
+    recent_deviation = _compliance_finding(
+        "COMPLIANCE-002", "逸脱疑い", "1時間前の逸脱疑い", reference_timestamp=_NOW - timedelta(hours=1)
+    )
+
+    rendered = render_html(
+        scan_target="demo/",
+        sessions={"main": 1, "subagents": 0},
+        findings={"compliance": [old_deviation, recent_deviation], "liveness": []},
+        generated_at=_NOW,
+    )
+
+    assert rendered.count('class="compliance-row"') == 2
+    assert 'data-recent="0"' in rendered
+    assert 'data-recent="1"' in rendered
+
+
+def test_render_html_message_cells_use_single_line_ellipsis_markup():
+    """Message column cells must be wrapped in the .msg-cell span (CSS
+    ellipsis truncation + click-to-expand JS), not rendered as raw
+    unbounded text directly in the <td> -- "長文メッセージが行の高さを暴れ
+    させている" was the complaint driving this."""
+    findings = {
+        "compliance": [_compliance_finding("COMPLIANCE-001", "逸脱疑い", "とても長いメッセージのテスト" * 10)],
+        "liveness": [],
+    }
+
+    rendered = render_html(scan_target="demo/", sessions={"main": 1, "subagents": 0}, findings=findings, generated_at=_NOW)
+
+    assert 'class="msg-cell"' in rendered
+    assert 'data-full="' in rendered
 
 
 def test_render_html_escapes_message_content_no_secrets_guard_needed():
@@ -104,7 +264,7 @@ def test_render_html_escapes_message_content_no_secrets_guard_needed():
         "liveness": [],
     }
 
-    rendered = render_html(scan_target="demo/", sessions={"main": 1, "subagents": 0}, findings=findings)
+    rendered = render_html(scan_target="demo/", sessions={"main": 1, "subagents": 0}, findings=findings, generated_at=_NOW)
 
     # The literal secret-looking path text is still present (no redaction)...
     assert "C:\\secret\\" in rendered
@@ -120,10 +280,12 @@ def test_render_fragment_html_has_no_outer_document_shell():
     via innerHTML rather than navigating to it."""
     findings = {"compliance": [], "liveness": []}
 
-    fragment = render_fragment_html(sessions={"main": 0, "subagents": 0}, findings=findings)
+    fragment = render_fragment_html(sessions={"main": 0, "subagents": 0}, findings=findings, generated_at=_NOW)
 
     assert "<!DOCTYPE" not in fragment
     assert "<html" not in fragment
-    assert 'class="kpis"' in fragment
+    assert 'class="hero"' in fragment
     assert 'id="liveness-body"' in fragment
     assert 'id="compliance-body"' in fragment
+    assert 'id="tab-panel-liveness"' in fragment
+    assert 'id="tab-panel-compliance"' in fragment
