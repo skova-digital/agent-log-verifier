@@ -267,3 +267,40 @@ def test_scan_command_segments_multi_turn_main_session(capsys):
 
     task3_findings = [f for f in compliance_findings if "task3.md" in f["message"]]
     assert any(f["judgement"] == "逸脱疑い" for f in task3_findings)
+
+
+def test_dashboard_command_writes_self_contained_html_file(tmp_path, capsys):
+    """[Coordinator addition, 2026-07-11] `alv dashboard <fixture>
+    --output <file> --no-open` must run one scan and write a self-
+    contained HTML report to the given path -- "dashboard コマンドが
+    ファイルを生成する" (the request's integration-test requirement).
+    --no-open is required here since the test environment has no
+    browser to open and webbrowser.open() would otherwise be invoked."""
+    fixture_path = FIXTURES_DIR / "normal_compliant.jsonl"
+    output_path = tmp_path / "dashboard.html"
+
+    exit_code = main(["dashboard", str(fixture_path), "--output", str(output_path), "--no-open"])
+
+    assert exit_code == 0
+    assert output_path.exists()
+    content = output_path.read_text(encoding="utf-8")
+    assert content.startswith("<!DOCTYPE html>")
+    assert "agent-log-verifier dashboard" in content
+
+    captured = capsys.readouterr()
+    assert str(output_path) in captured.out
+
+
+def test_dashboard_command_default_output_path(tmp_path, monkeypatch, capsys):
+    """With no --output flag, `alv dashboard` must write to
+    ./alv-dashboard.html in the current working directory (the request's
+    "既定出力先はカレントの alv-dashboard.html")."""
+    fixture_path = FIXTURES_DIR / "normal_compliant.jsonl"
+    monkeypatch.chdir(tmp_path)
+
+    exit_code = main(["dashboard", str(fixture_path), "--no-open"])
+
+    assert exit_code == 0
+    default_output = tmp_path / "alv-dashboard.html"
+    assert default_output.exists()
+    assert default_output.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")

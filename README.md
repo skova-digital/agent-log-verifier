@@ -171,9 +171,49 @@ instead of running once (`Ctrl+C` to stop):
 alv watch demo/ --poll-interval 10
 ```
 
-See `alv scan --help` / `alv report --help` / `alv watch --help` for
-the full option list (`--detector`, `--stale-minutes`,
-`--stopped-minutes`, `--no-include-subagents`).
+Two more subcommands render scan results as HTML instead of terminal
+text, for anyone who would rather look at a browser tab than read JSON:
+
+`alv dashboard <project-dir>` runs one scan and writes a single,
+self-contained HTML file (all CSS/JS inlined, zero external requests) to
+`./alv-dashboard.html`, then opens it in the default browser:
+
+```bash
+alv dashboard demo/
+alv dashboard demo/ --output report.html --no-open
+```
+
+`alv serve <project-dir>` starts a local HTTP server (bound to
+`127.0.0.1` only) that re-scans on an interval (default 10s) and serves
+a live-updating dashboard -- the page polls the server in the
+background and refreshes in place, with a "最終更新 N秒前" (last updated
+N seconds ago) label and a small status dot so it is visible at a
+glance that the monitor is actually still running, not just sitting on
+stale data:
+
+```bash
+alv serve demo/ --port 8799 --interval 10
+```
+
+`scripts/agent-monitor.bat` is a double-click launcher for `alv serve`
+against this repo's own Claude Code project log directory -- see
+[Live dashboard on Windows](#live-dashboard-on-windows) below.
+
+See `alv scan --help` / `alv report --help` / `alv watch --help` /
+`alv dashboard --help` / `alv serve --help` for the full option list
+(`--detector`, `--stale-minutes`, `--stopped-minutes`,
+`--no-include-subagents`).
+
+### Live dashboard on Windows
+
+`scripts/agent-monitor.bat` starts `alv serve` against a fixed default
+log directory (`C:\Users\Kujara\.claude\projects\F--dev-skova-digital`)
+using this repo's own `.venv`, so it can be double-clicked (or run from
+a Desktop shortcut) without opening a terminal. Right-click the file,
+choose "Create shortcut", and drag the shortcut to the Desktop; the
+`.venv` referenced must already exist (`python -m venv .venv && pip
+install -e .` from this repo's root). Closing the console window it
+opens (or `Ctrl+C` inside it) stops the server.
 
 ## How it works
 

@@ -46,3 +46,13 @@ config.toml
 # quickstart step), never committed. Keeping this out of git means the
 # *.jsonl allowlist rules above never need a demo/-specific exception.
 /demo/
+
+# `alv dashboard` output: a self-contained HTML report generated from
+# transcript scan results. Finding.message content (including
+# confidential-looking paths) is deliberately rendered as-is for local
+# viewing (see report/html_output.py's docstring) rather than redacted,
+# so the generated file itself must never be committed -- only the
+# renderer code that produces it. Matches the CLI's default output
+# filename anywhere in the tree (an explicit --output path outside the
+# repo is the operator's own responsibility).
+alv-dashboard.html

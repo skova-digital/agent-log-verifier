@@ -54,10 +54,12 @@ from agent_log_verifier.detectors.liveness import (
 from agent_log_verifier.models.events import NormalizedEvent, SubagentMeta
 from agent_log_verifier.parser.claude_code import extract_order_prompt, parse_jsonl
 from agent_log_verifier.report.cli_output import render_cli
+from agent_log_verifier.report.html_output import render_html
 from agent_log_verifier.report.json_output import render_json
 from agent_log_verifier.report.markdown_output import render_markdown
 
 _DEFAULT_POLL_INTERVAL_SECONDS = 10
+_DEFAULT_DASHBOARD_FILENAME = "alv-dashboard.html"
 
 
 def _discover_transcripts(target: Path) -> tuple[list[Path], list[Path]]:
@@ -343,6 +345,63 @@ def _cmd_watch(args: argparse.Namespace) -> int:
         return 0
 
 
+def _cmd_dashboard(args: argparse.Namespace) -> int:
+    """`alv dashboard <path>`: run a single scan and write a self-
+    contained, single-shot HTML report (report/html_output.py's
+    render_html()), then open it in the default browser unless
+    --no-open was passed. This is a one-shot snapshot for quick local
+    viewing/sharing -- see _cmd_serve below for the auto-refreshing live
+    view.
+    """
+    import webbrowser
+
+    target = Path(args.path)
+    detector_filter = args.detector.split(",") if args.detector else None
+
+    sessions, findings = run_scan(
+        target,
+        stale_minutes=args.stale_minutes,
+        stopped_minutes=args.stopped_minutes,
+        detector_filter=detector_filter,
+        include_subagents=args.include_subagents,
+    )
+    rendered = render_html(scan_target=str(target), sessions=sessions, findings=findings)
+
+    output_path = Path(args.output) if args.output else Path(_DEFAULT_DASHBOARD_FILENAME)
+    output_path.write_text(rendered, encoding="utf-8")
+    print(f"wrote {output_path}")
+
+    if args.open:
+        webbrowser.open(output_path.resolve().as_uri())
+
+    return 0
+
+
+def _cmd_serve(args: argparse.Namespace) -> int:
+    """`alv serve <path>`: start the live-mode local HTTP server
+    (server.py). Imported locally (not at module top level) to avoid a
+    cli.py <-> server.py import cycle -- server.py itself imports
+    run_scan from this module, since the live server's background scan
+    loop is the same run_scan() `alv scan`/`alv dashboard` already use.
+    """
+    from agent_log_verifier.server import DEFAULT_PORT, serve_dashboard
+
+    target = Path(args.path)
+    detector_filter = args.detector.split(",") if args.detector else None
+
+    serve_dashboard(
+        target,
+        port=args.port if args.port is not None else DEFAULT_PORT,
+        poll_interval_seconds=args.interval,
+        stale_minutes=args.stale_minutes,
+        stopped_minutes=args.stopped_minutes,
+        detector_filter=detector_filter,
+        include_subagents=args.include_subagents,
+        open_browser=args.open,
+    )
+    return 0
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="alv", description="agent-log-verifier: post-hoc, read-only transcript verification")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -376,6 +435,39 @@ def _build_parser() -> argparse.ArgumentParser:
     watch_parser.add_argument("--stopped-minutes", type=float, default=STOPPED_THRESHOLD_MINUTES_DEFAULT)
     watch_parser.add_argument("--poll-interval", type=float, default=_DEFAULT_POLL_INTERVAL_SECONDS)
     watch_parser.set_defaults(func=_cmd_watch)
+
+    dashboard_parser = subparsers.add_parser(
+        "dashboard", help="Run one scan and write a self-contained HTML report"
+    )
+    dashboard_parser.add_argument("path", help="Claude Code project directory or a single .jsonl file")
+    dashboard_parser.add_argument(
+        "--output", default=None, help=f"Output HTML file path (default: ./{_DEFAULT_DASHBOARD_FILENAME})"
+    )
+    dashboard_parser.add_argument("--detector", default=None, help="Comma-separated detector names (default: all)")
+    dashboard_parser.add_argument("--stale-minutes", type=float, default=STALE_THRESHOLD_MINUTES_DEFAULT)
+    dashboard_parser.add_argument("--stopped-minutes", type=float, default=STOPPED_THRESHOLD_MINUTES_DEFAULT)
+    dashboard_parser.add_argument("--include-subagents", action=argparse.BooleanOptionalAction, default=True)
+    dashboard_parser.add_argument(
+        "--open", action=argparse.BooleanOptionalAction, default=True, help="Open the report in a browser (default: true)"
+    )
+    dashboard_parser.set_defaults(func=_cmd_dashboard)
+
+    serve_parser = subparsers.add_parser(
+        "serve", help="Start a local live-updating dashboard server (Ctrl+C to stop)"
+    )
+    serve_parser.add_argument("path", help="Claude Code project directory")
+    serve_parser.add_argument("--port", type=int, default=None, help="TCP port to bind on 127.0.0.1 (default: 8799)")
+    serve_parser.add_argument(
+        "--interval", type=float, default=_DEFAULT_POLL_INTERVAL_SECONDS, help="Re-scan interval in seconds (default: 10)"
+    )
+    serve_parser.add_argument("--detector", default=None, help="Comma-separated detector names (default: all)")
+    serve_parser.add_argument("--stale-minutes", type=float, default=STALE_THRESHOLD_MINUTES_DEFAULT)
+    serve_parser.add_argument("--stopped-minutes", type=float, default=STOPPED_THRESHOLD_MINUTES_DEFAULT)
+    serve_parser.add_argument("--include-subagents", action=argparse.BooleanOptionalAction, default=True)
+    serve_parser.add_argument(
+        "--open", action=argparse.BooleanOptionalAction, default=True, help="Open the browser on start (default: true)"
+    )
+    serve_parser.set_defaults(func=_cmd_serve)
 
     return parser
 
