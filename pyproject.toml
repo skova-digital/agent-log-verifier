@@ -5,9 +5,21 @@ description = "Post-hoc, read-only compliance and liveness verification for AI a
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
+authors = [
+    { name = "Skova Digital" },
+]
 requires-python = ">=3.12"
 dependencies = [
     "pydantic>=2.0",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
 ]
 
 [project.optional-dependencies]
