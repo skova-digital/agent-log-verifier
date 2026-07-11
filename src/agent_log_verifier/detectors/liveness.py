@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, UTC
 from typing import Literal
 
 from agent_log_verifier.detectors.base import Detector, Finding, Severity
-from agent_log_verifier.models.events import NormalizedEvent, SubagentMeta
+from agent_log_verifier.models.events import LogEventType, NormalizedEvent, SubagentMeta
 
 # Design doc 4-2 table: default thresholds, overridable via CLI options
 # (--stale-minutes / --stopped-minutes).
@@ -40,6 +40,68 @@ def is_running(
     return elapsed < timedelta(minutes=stale_threshold_minutes)
 
 
+def _parent_has_task_notification(
+    parent_events: list[NormalizedEvent],
+    *,
+    agent_id: str | None,
+    tool_use_id: str | None,
+) -> bool:
+    """Background subagents report completion to the parent session as a
+    `<task-notification>` block inside a plain user event -- NOT as a
+    tool_result. The original tool_result-only correlation therefore
+    misclassified every finished background agent as stopped_suspected
+    (observed: an agent that had plainly delivered its report 16 minutes
+    earlier still showed as 停止疑い).
+
+    Real-log shape (verified 2026-07-11 against this machine's own
+    transcripts, 453 completed + 7 failed notifications):
+
+        <task-notification>\\n<task-id>a4587...</task-id>\\n
+        <tool-use-id>toolu_019B...</tool-use-id>\\n...<status>completed</status>
+
+    Two correlation keys are matched, either one suffices:
+    - `<task-id>{agent_id}</task-id>` -- agent_id read off the subagent's
+      own events;
+    - `<tool-use-id>{tool_use_id}</tool-use-id>` -- the spawning Task
+      call's id from .meta.json, covering transcripts whose events carry
+      no agentId field.
+
+    A `<status>failed</status>` notification also counts: LIVENESS-001's
+    question is "is anything silently stuck?", and a failure the parent
+    was notified of is not a silent stall (success/failure verdicts are
+    COMPLIANCE territory). This matching is the machine equivalent of
+    "そっちで確認して" -- zero-token self-correction.
+    """
+    needles = []
+    if agent_id:
+        needles.append(f"<task-id>{agent_id}</task-id>")
+    if tool_use_id:
+        needles.append(f"<tool-use-id>{tool_use_id}</tool-use-id>")
+    if not needles:
+        return False
+    return any(
+        event.raw_user_content is not None
+        and any(needle in event.raw_user_content for needle in needles)
+        for event in parent_events
+    )
+
+
+def _ended_with_final_response(subagent_events: list[NormalizedEvent]) -> bool:
+    """A subagent that finished normally ends its transcript with a final
+    assistant message that carries no tool calls (the closing report).
+    One that died mid-flight ends on a tool_use awaiting its result, or
+    on a user/tool_result event awaiting the next assistant turn.
+    Trailing attachment/system bookkeeping events are skipped: only the
+    last *conversational* event decides.
+    """
+    for event in reversed(subagent_events):
+        if event.type == LogEventType.ASSISTANT:
+            return not event.tool_uses
+        if event.type == LogEventType.USER:
+            return False
+    return False
+
+
 def infer_completion_status(
     *,
     subagent_events: list[NormalizedEvent],
@@ -48,27 +110,42 @@ def infer_completion_status(
     now: datetime,
     stale_threshold_minutes: float = STALE_THRESHOLD_MINUTES_DEFAULT,
 ) -> CompletionStatus:
-    """Design doc 4-2: if is_running, return "running". Otherwise, look
-    for a tool_result in parent_events matching subagent_meta.tool_use_id.
-    If found, "completed"; if not found, "stopped_suspected". If
-    tool_use_id is None (workflow-subagent pattern, design doc 1-4),
-    return "unknown" since completion cannot be inferred at all.
+    """Design doc 4-2, extended with two zero-cost auto-corrections:
+
+    1. parent tool_result matching subagent_meta.tool_use_id (original)
+    2. parent task-notification carrying this agent's task-id (background
+       agents complete this way; see _parent_has_task_notification)
+    3. transcript shape: ends with a final no-tool assistant response
+       (see _ended_with_final_response)
+
+    Any one of these counts as "completed". Only when none applies does
+    the status fall through to stopped_suspected (correlatable) or
+    unknown (no tool_use_id AND no shape/notification evidence).
     """
     if is_running(subagent_events, now=now, stale_threshold_minutes=stale_threshold_minutes):
         return "running"
 
     corresponding_tool_use_id = subagent_meta.tool_use_id
+    if corresponding_tool_use_id is not None:
+        parent_tool_result_found = any(
+            tr.tool_use_id == corresponding_tool_use_id
+            for event in parent_events
+            for tr in event.tool_results
+        )
+        if parent_tool_result_found:
+            return "completed"
+
+    agent_id = next((e.agent_id for e in subagent_events if e.agent_id), None)
+    if _parent_has_task_notification(
+        parent_events, agent_id=agent_id, tool_use_id=corresponding_tool_use_id
+    ):
+        return "completed"
+
+    if _ended_with_final_response(subagent_events):
+        return "completed"
+
     if corresponding_tool_use_id is None:
         return "unknown"
-
-    parent_tool_result_found = any(
-        tr.tool_use_id == corresponding_tool_use_id
-        for event in parent_events
-        for tr in event.tool_results
-    )
-
-    if parent_tool_result_found:
-        return "completed"
     return "stopped_suspected"
 
 

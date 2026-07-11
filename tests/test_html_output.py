@@ -206,8 +206,13 @@ def test_render_html_demotes_old_stopped_suspected_to_gray_and_hides_by_default(
     assert 'data-bucket="stopped_stale"' in rendered
     assert 'data-default-visible="0"' in rendered
     assert "終了（推定）" in rendered
-    # Must NOT dominate in warning color -- it is in the neutral/muted badge class.
-    assert 'badge-muted">終了（推定）' in rendered
+    # Must NOT dominate in warning color -- it is in the neutral/muted badge
+    # class. The badge span now also carries a title="..." plain-language
+    # guide attribute between the class and the label, so match the class
+    # and the label without pinning the exact attribute order.
+    import re
+
+    assert re.search(r'badge-muted"[^>]*>終了（推定）', rendered)
 
 
 def test_render_html_compliance_default_view_excludes_old_deviations():

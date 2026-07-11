@@ -146,6 +146,178 @@ def test_infer_completion_unknown_when_tool_use_id_missing():
     assert status == "unknown"
 
 
+def _parse_single_event(raw: dict) -> object:
+    from agent_log_verifier.parser.claude_code import parse_line
+
+    event, warning = parse_line(raw, line_number=1)
+    assert warning is None
+    return event
+
+
+def test_infer_completion_completed_via_task_notification_task_id():
+    """Background subagents deliver completion to the parent as a
+    <task-notification> user-text block (never a tool_result). Matching
+    `<task-id>{agent_id}</task-id>` in the parent transcript must yield
+    'completed' -- this is the zero-token auto-correction for the
+    observed false 停止疑い on finished background agents."""
+    subagent_events, sub_warnings = parse_jsonl(FIXTURES_DIR / "subagents" / "stopped_agent.jsonl")
+    assert sub_warnings == []
+    # Fixture events carry agentId "agent3" and end mid-flight (assistant
+    # WITH tool_use), so neither the tool_result path nor the
+    # final-response-shape path can fire -- only the notification match.
+
+    meta = SubagentMeta(agentType="research", toolUseId="toolu_dummy_001")
+    now = subagent_events[-1].timestamp + timedelta(minutes=20)
+
+    notification_text = (
+        "<task-notification>\n<task-id>agent3</task-id>\n"
+        "<tool-use-id>toolu_other_id</tool-use-id>\n"
+        "<status>completed</status>\n</task-notification>"
+    )
+    parent_event = _parse_single_event(
+        {
+            "type": "user",
+            "uuid": "n1",
+            "timestamp": (subagent_events[-1].timestamp + timedelta(minutes=2)).isoformat(),
+            "sessionId": "s3-parent",
+            "message": {"role": "user", "content": notification_text},
+        }
+    )
+
+    status = infer_completion_status(
+        subagent_events=subagent_events,
+        parent_events=[parent_event],
+        subagent_meta=meta,
+        now=now,
+    )
+
+    assert status == "completed"
+
+
+def test_infer_completion_completed_via_task_notification_tool_use_id():
+    """The notification's <tool-use-id> is a second correlation key: it
+    must rescue transcripts whose events carry no agentId at all (the
+    .meta.json toolUseId is then the only join key available)."""
+    # Synthetic subagent transcript WITHOUT agentId fields, ending
+    # mid-flight so the shape path cannot fire.
+    sub_user = _parse_single_event(
+        {
+            "type": "user",
+            "uuid": "na1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "sessionId": "s9",
+            "message": {"role": "user", "content": "架空の集計をしてください。"},
+        }
+    )
+    sub_assistant = _parse_single_event(
+        {
+            "type": "assistant",
+            "uuid": "na2",
+            "timestamp": "2026-01-01T00:00:05Z",
+            "sessionId": "s9",
+            "message": {
+                "model": "claude-sonnet",
+                "content": [{"type": "tool_use", "id": "t9", "name": "Bash", "input": {"command": "echo hi"}}],
+            },
+        }
+    )
+    subagent_events = [sub_user, sub_assistant]
+    assert all(e.agent_id is None for e in subagent_events)
+
+    meta = SubagentMeta(agentType="research", toolUseId="toolu_bg_777")
+    now = subagent_events[-1].timestamp + timedelta(minutes=20)
+
+    notification_text = (
+        "<task-notification>\n<task-id>aXXXXXXXX</task-id>\n"
+        "<tool-use-id>toolu_bg_777</tool-use-id>\n"
+        "<status>failed</status>\n</task-notification>"
+    )
+    parent_event = _parse_single_event(
+        {
+            "type": "user",
+            "uuid": "n2",
+            "timestamp": (now - timedelta(minutes=1)).isoformat(),
+            "sessionId": "s9-parent",
+            "message": {"role": "user", "content": notification_text},
+        }
+    )
+
+    status = infer_completion_status(
+        subagent_events=subagent_events,
+        parent_events=[parent_event],
+        subagent_meta=meta,
+        now=now,
+    )
+
+    # <status>failed</status> still counts: the parent WAS notified of
+    # termination, so this is not a silent stall (LIVENESS-001's question).
+    assert status == "completed"
+
+
+def test_infer_completion_completed_via_final_response_shape():
+    """A transcript whose last conversational event is a no-tool assistant
+    message is a normally-finished agent (the closing report), even when
+    no parent-side evidence exists -- must infer 'completed', not
+    stopped_suspected/unknown."""
+    sub_user = _parse_single_event(
+        {
+            "type": "user",
+            "uuid": "fs1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "sessionId": "s8",
+            "message": {"role": "user", "content": "架空のレポートをまとめてください。"},
+        }
+    )
+    sub_final = _parse_single_event(
+        {
+            "type": "assistant",
+            "uuid": "fs2",
+            "timestamp": "2026-01-01T00:00:30Z",
+            "sessionId": "s8",
+            "message": {
+                "model": "claude-sonnet",
+                "content": [{"type": "text", "text": "完了しました。結果は以下のとおりです。"}],
+            },
+        }
+    )
+    subagent_events = [sub_user, sub_final]
+    now = subagent_events[-1].timestamp + timedelta(minutes=20)
+
+    # No toolUseId (workflow pattern) AND empty parent -- previously this
+    # was forced to 'unknown'; the final-response shape now resolves it.
+    meta = SubagentMeta(agentType="workflow-subagent")
+
+    status = infer_completion_status(
+        subagent_events=subagent_events,
+        parent_events=[],
+        subagent_meta=meta,
+        now=now,
+    )
+
+    assert status == "completed"
+
+
+def test_infer_completion_mid_flight_shape_stays_stopped_suspected():
+    """The shape correction must NOT fire for a transcript that died
+    awaiting a tool result (last assistant event still carries tool_use):
+    with a correlatable toolUseId and no parent evidence this remains
+    'stopped_suspected' -- the genuinely-actionable case."""
+    subagent_events, sub_warnings = parse_jsonl(FIXTURES_DIR / "subagents" / "stopped_agent.jsonl")
+    assert sub_warnings == []
+
+    meta = SubagentMeta(agentType="research", toolUseId="toolu_dummy_001")
+    now = subagent_events[-1].timestamp + timedelta(minutes=20)
+
+    status = infer_completion_status(
+        subagent_events=subagent_events,
+        parent_events=[],
+        subagent_meta=meta,
+        now=now,
+    )
+
+    assert status == "stopped_suspected"
+
+
 def test_stale_and_stopped_threshold_defaults_match_design_doc():
     """Design doc 4-2 table: STALE_THRESHOLD default 5 minutes,
     STOPPED_THRESHOLD default 15 minutes."""

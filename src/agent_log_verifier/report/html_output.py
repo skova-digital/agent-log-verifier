@@ -104,10 +104,36 @@ _LIVENESS_DISPLAY_STYLE: dict[str, tuple[str, str]] = {
     "unknown": ("muted", "判定不能"),
 }
 
+# Plain-language "what does this mean / what do I do" per status, shown
+# as badge tooltips and in the どうすればいい? help section. The operator
+# of this dashboard is explicitly NOT assumed to be an engineer ("見た
+# ところで取れる手段を知らない" -- the state label alone is not
+# actionable); every status answers both questions in one sentence each.
+_LIVENESS_STATUS_GUIDE: dict[str, str] = {
+    "running": "いま作業中です。対応は不要です。",
+    "completed": "作業を終え、結果が親セッションに返っています。対応は不要です。",
+    "stopped_recent": (
+        "完了の記録がないまま更新が止まっています。多くは無害（完了報告の照合が"
+        "取れなかっただけ）ですが、作業を任せた直後なら「確認依頼をコピー」で "
+        "Claude に確認してください。"
+    ),
+    "stopped_stale": "過去の実行です。対応は不要です。",
+    "unknown": "完了を確かめる手がかりがログにない実行です。基本的に対応は不要です。",
+}
+
 _COMPLIANCE_JUDGEMENT_STYLE: dict[str, tuple[str, str]] = {
     "遵守": ("ok", "遵守"),
     "逸脱疑い": ("warn", "逸脱疑い"),
     "判定不能": ("muted", "判定不能"),
+}
+
+_COMPLIANCE_STATUS_GUIDE: dict[str, str] = {
+    "遵守": "指示どおりに実行されたことを確認できました。対応は不要です。",
+    "逸脱疑い": (
+        "指示と実際の行動に食い違いの可能性を機械検出しました。誤検知も多いため、"
+        "気になるものだけ「確認依頼をコピー」で Claude に確認してください。"
+    ),
+    "判定不能": "機械では判定しきれなかったものです。急ぎの対応は不要です。",
 }
 
 
@@ -261,6 +287,7 @@ def _render_liveness_rows(rows: list[_LivenessRow]) -> str:
     for i, row in enumerate(rows):
         bucket = row.display_bucket
         css_class, label = _LIVENESS_DISPLAY_STYLE.get(bucket, ("muted", bucket))
+        guide = _LIVENESS_STATUS_GUIDE.get(bucket, "")
         default_visible_flag = "1" if row.is_default_visible else "0"
         page_hidden = "1" if i >= _DEFAULT_VISIBLE_ROWS else "0"
         # GitHub-Actions-style running indicator: a spinner IS the state.
@@ -271,7 +298,7 @@ def _render_liveness_rows(rows: list[_LivenessRow]) -> str:
             f'data-row-index="{i}">'
             f"<td>{_esc(row.agent_label)}</td>"
             f"<td>{_esc(row.agent_type)}</td>"
-            f'<td><span class="badge badge-{css_class}">{spinner}{_esc(label)}</span></td>'
+            f'<td><span class="badge badge-{css_class}" title="{_esc(guide)}">{spinner}{_esc(label)}</span></td>'
             f"<td>{_esc(_elapsed_label(row))}</td>"
             f"{_msg_cell(row.message)}"
             f"</tr>"
@@ -609,7 +636,8 @@ _JS = """
       if (body) {
         emptyRow = document.createElement('tr');
         emptyRow.id = 'liveness-empty-state';
-        emptyRow.innerHTML = '<td colspan="5" class="empty">現在表示対象のエージェントはありません（走行中・直近の停止疑いとも 0）。「終了（推定）も表示」で過去分を確認できます。</td>';
+        emptyRow.innerHTML = '<td colspan="5" class="empty">現在表示対象のエージェントはありません'
+          + '（走行中・直近の停止疑いとも 0）。「終了（推定）も表示」で過去分を確認できます。</td>';
         body.appendChild(emptyRow);
       }
     }
