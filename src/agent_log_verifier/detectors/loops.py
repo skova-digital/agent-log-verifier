@@ -38,7 +38,7 @@ import hashlib
 import json
 
 from agent_log_verifier.detectors.base import Detector, Finding, Severity
-from agent_log_verifier.models.events import NormalizedEvent, ToolUse
+from agent_log_verifier.models.events import LogEventType, NormalizedEvent, ToolUse
 
 _ERROR_STREAK_THRESHOLD = 8
 _FRUITLESS_RETRY_THRESHOLD = 3
@@ -178,6 +178,71 @@ def _detect_fruitless_retries(events: list[NormalizedEvent]) -> list[Finding]:
     return findings
 
 
+def _is_genuine_user_text(event: NormalizedEvent) -> bool:
+    """True for an event carrying text the HUMAN actually typed --
+    harness-injected blocks (<system-reminder>, <task-notification>,
+    any leading-tag block) arrive as user-typed events but are
+    bookkeeping, not the human weighing in."""
+    if event.type != LogEventType.USER or not event.raw_user_content:
+        return False
+    text = event.raw_user_content.strip()
+    if not text or text.startswith("<"):
+        return False
+    return "<system-reminder>" not in text and "<task-notification>" not in text
+
+
+def _detect_correction_ignored_retries(events: list[NormalizedEvent]) -> list[Finding]:
+    """LOOP-004: the same call failed BEFORE a genuine user message and
+    failed again AFTER it -- whatever the user said, the agent went back
+    to the identical failing call. External evidence: Claude Code issue
+    #41659 (the retry path does not re-read the user's correction);
+    internal evidence: 5 of 277 mined transcripts show this shape. A
+    success after the boundary is the healthy resolution (permission
+    granted, environment fixed) and never flags."""
+    sig_by_tool_use_id: dict[str, str] = {}
+    tool_use_by_sig: dict[str, ToolUse] = {}
+    for event in events:
+        for tool_use in event.tool_uses:
+            sig = _input_signature(tool_use)
+            sig_by_tool_use_id[tool_use.id] = sig
+            tool_use_by_sig.setdefault(sig, tool_use)
+
+    findings: list[Finding] = []
+    flagged: set[str] = set()
+    failed_before_boundary: set[str] = set()
+    failed_since_boundary: set[str] = set()
+    any_boundary_seen = False
+
+    for event in events:
+        if _is_genuine_user_text(event):
+            failed_before_boundary |= failed_since_boundary
+            failed_since_boundary = set()
+            any_boundary_seen = True
+            continue
+        for result in event.tool_results:
+            result_sig = sig_by_tool_use_id.get(result.tool_use_id or "")
+            if result_sig is None or not result.is_error:
+                continue
+            if any_boundary_seen and result_sig in failed_before_boundary and result_sig not in flagged:
+                flagged.add(result_sig)
+                tool_use = tool_use_by_sig[result_sig]
+                findings.append(
+                    Finding(
+                        rule_id="LOOP-004",
+                        severity=Severity.WARNING,
+                        message=(
+                            f"ループ疑い: ユーザーの発言を挟んで、同一の {tool_use.name} 呼び出しが"
+                            f"再び失敗（訂正・指示が反映されていない可能性）（{_call_excerpt(tool_use)}）"
+                        ),
+                        evidence_event_uuids=[event.uuid],
+                        judgement="逸脱疑い",
+                    )
+                )
+            failed_since_boundary.add(result_sig)
+
+    return findings
+
+
 def _result_content_hash(content: object) -> str:
     """Canonical hash of a tool result body (str or block list)."""
     basis = json.dumps(content, sort_keys=True, ensure_ascii=False, default=str)[:2000]
@@ -246,4 +311,5 @@ class LoopDetector(Detector):
             _detect_error_streaks(events)
             + _detect_fruitless_retries(events)
             + _detect_no_progress_repeats(events)
+            + _detect_correction_ignored_retries(events)
         )

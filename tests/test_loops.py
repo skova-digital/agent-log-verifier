@@ -228,6 +228,70 @@ def test_loop003_stays_quiet_below_threshold():
     assert not any(f.rule_id == "LOOP-003" for f in findings)
 
 
+def _user_text_event(uuid: str, ts: str, text: str) -> dict:
+    return {
+        "type": "user",
+        "uuid": uuid,
+        "timestamp": ts,
+        "sessionId": "s-loop",
+        "message": {"role": "user", "content": text},
+    }
+
+
+def test_loop004_flags_same_failure_repeated_across_user_message():
+    """#41659 shape (5 live transcripts in our own logs): the same call
+    fails, the user says something new, and the agent goes back to the
+    very same failing call -- the correction was not incorporated."""
+    raws = [
+        _tool_use_event("c1a", "2026-01-01T03:00:00Z", tool_id="tc1", name="Bash", tool_input={"command": "npm test"}),
+        _tool_result_event("c1b", "2026-01-01T03:00:05Z", tool_id="tc1", is_error=True),
+        _user_text_event("c2", "2026-01-01T03:01:00Z", "そのコマンドじゃなくて pytest を使って"),
+        _tool_use_event("c3a", "2026-01-01T03:02:00Z", tool_id="tc3", name="Bash", tool_input={"command": "npm test"}),
+        _tool_result_event("c3b", "2026-01-01T03:02:05Z", tool_id="tc3", is_error=True),
+    ]
+
+    findings = LoopDetector().run(_events(raws))
+
+    loop004 = [f for f in findings if f.rule_id == "LOOP-004"]
+    assert len(loop004) == 1
+    assert loop004[0].judgement == "逸脱疑い"
+    assert "npm test" in loop004[0].message
+
+
+def test_loop004_not_flagged_when_retry_after_user_message_succeeds():
+    """A user granting permission / unblocking, followed by the same
+    call SUCCEEDING, is the healthy resolution -- only a repeated
+    FAILURE across the boundary flags."""
+    raws = [
+        _tool_use_event("s1a", "2026-01-01T04:00:00Z", tool_id="ts1", name="Bash", tool_input={"command": "npm test"}),
+        _tool_result_event("s1b", "2026-01-01T04:00:05Z", tool_id="ts1", is_error=True),
+        _user_text_event("s2", "2026-01-01T04:01:00Z", "権限許可したのでもう一回やって"),
+        _tool_use_event("s3a", "2026-01-01T04:02:00Z", tool_id="ts3", name="Bash", tool_input={"command": "npm test"}),
+        _tool_result_event("s3b", "2026-01-01T04:02:05Z", tool_id="ts3", is_error=False),
+    ]
+
+    findings = LoopDetector().run(_events(raws))
+
+    assert not any(f.rule_id == "LOOP-004" for f in findings)
+
+
+def test_loop004_harness_injected_text_is_not_a_user_boundary():
+    """system-reminder / task-notification blocks arrive as user-typed
+    events but are harness bookkeeping, not the human weighing in -- a
+    repeat failure across only those must not flag."""
+    raws = [
+        _tool_use_event("h1a", "2026-01-01T05:00:00Z", tool_id="th1", name="Bash", tool_input={"command": "npm test"}),
+        _tool_result_event("h1b", "2026-01-01T05:00:05Z", tool_id="th1", is_error=True),
+        _user_text_event("h2", "2026-01-01T05:01:00Z", "<system-reminder>background task finished</system-reminder>"),
+        _tool_use_event("h3a", "2026-01-01T05:02:00Z", tool_id="th3", name="Bash", tool_input={"command": "npm test"}),
+        _tool_result_event("h3b", "2026-01-01T05:02:05Z", tool_id="th3", is_error=True),
+    ]
+
+    findings = LoopDetector().run(_events(raws))
+
+    assert not any(f.rule_id == "LOOP-004" for f in findings)
+
+
 def test_loop002_whitespace_normalizes_bash_commands():
     """`pytest -q` and `pytest  -q` are the same retry, not two
     different calls."""
