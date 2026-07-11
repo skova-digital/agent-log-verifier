@@ -55,6 +55,28 @@ def _extract_message_content(
 
     Returns raw dicts (not yet validated) for tool_result/tool_use blocks;
     the caller constructs typed models from them.
+
+    [MEDIUM fix, python-reviewer / real-data investigation, 2026-07-11]
+    A list-shaped message.content can also contain a {"type": "text",
+    "text": "..."} block, distinct from tool_result/tool_use blocks.
+    Real-data investigation against the Skova Digital project directory
+    (read-only, aggregate counts only -- no content strings collected)
+    confirmed 235 such user-type events exist (out of 13,225 total
+    user-type events; all 235 had a text block with no tool_result block
+    present at all, i.e. this is the array-form representation of a
+    genuine free-text user turn, not a hybrid case). Since this
+    population is real and non-trivial, text blocks are now extracted
+    into raw_user_content here too, not silently dropped -- previously
+    only the plain-string form of message.content (design doc 1-1)
+    populated raw_user_content, so these 235 events all had
+    raw_user_content=None despite carrying genuine user-authored text,
+    which meant segment_main_session_into_turns' turn-boundary detection
+    (detectors/compliance.py, gated on `event.type == LogEventType.USER
+    and bool(event.raw_user_content)`) silently missed them as turn
+    boundaries. No occurrence of multiple text blocks in one content list
+    was observed in the 235 real cases, but this function joins all text
+    blocks present (with no separator) rather than assuming exactly one,
+    since the JSON schema does not itself forbid more than one.
     """
     message = raw.get("message")
     if not isinstance(message, dict):
@@ -66,6 +88,7 @@ def _extract_message_content(
         return content, [], []
 
     if isinstance(content, list):
+        text_fragments: list[str] = []
         tool_results: list[dict[str, Any]] = []
         tool_uses: list[dict[str, Any]] = []
         for block in content:
@@ -76,7 +99,12 @@ def _extract_message_content(
                 tool_results.append(block)
             elif block_type == "tool_use":
                 tool_uses.append(block)
-        return None, tool_results, tool_uses
+            elif block_type == "text":
+                text = block.get("text")
+                if isinstance(text, str):
+                    text_fragments.append(text)
+        raw_user_content = "".join(text_fragments) if text_fragments else None
+        return raw_user_content, tool_results, tool_uses
 
     return None, [], []
 

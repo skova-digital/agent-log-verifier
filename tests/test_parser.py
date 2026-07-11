@@ -248,3 +248,104 @@ def test_extract_order_prompt_only_considers_user_type_events():
     prompt = extract_order_prompt(events)
 
     assert prompt == "this IS the real order prompt"
+
+
+# ---------------------------------------------------------------------------
+# [MEDIUM, python-reviewer 2026-07-11] user events with list-shaped
+# message.content containing a "text" block. Real-data investigation
+# against the Skova Digital project directory (read-only, aggregate
+# counts only) confirmed 235 such user-type events exist (out of 13,225
+# total user-type events, ~1.8%): a `type: "user"` event whose
+# message.content is a list containing a {"type": "text", "text": "..."}
+# block with NO tool_result block at all -- i.e. genuine free-text user
+# input represented in the array form rather than the plain-string form
+# (design doc 1-1 documents only the plain-string form; this array form
+# with a text block was not previously handled). Since this population is
+# real and non-trivial (not a hypothetical edge case), _extract_message_
+# content is fixed below to also surface such text blocks into
+# raw_user_content, so segment_main_session_into_turns' turn-boundary
+# detection (which gates on `event.type == LogEventType.USER and
+# bool(event.raw_user_content)`, in detectors/compliance.py) does not
+# silently miss these events as turn boundaries.
+# ---------------------------------------------------------------------------
+
+
+def test_parse_user_event_with_list_content_text_block_populates_raw_user_content():
+    """A user-type event whose message.content is a list containing a
+    single {"type": "text", "text": "..."} block (and no tool_result
+    block) must have that text surfaced into raw_user_content, not left
+    as None. This is the real-data-confirmed shape (see module comment
+    above): Claude Code represents some free-text user turns as a
+    single-element content array rather than a plain string."""
+    raw = {
+        "type": "user",
+        "uuid": "tx1",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "sessionId": "s-textblock",
+        "message": {
+            "role": "user",
+            "content": [{"type": "text", "text": "架空タスク: 続けて進めてください。"}],
+        },
+    }
+
+    event, warning = parse_line(raw, line_number=1)
+
+    assert warning is None
+    assert event is not None
+    assert event.raw_user_content == "架空タスク: 続けて進めてください。"
+    assert event.tool_results == []
+
+
+def test_parse_user_event_with_list_content_text_and_tool_result_prefers_tool_result_semantics():
+    """A user-type event whose content list contains BOTH a text block
+    and a tool_result block (a shape not observed in the 235 real
+    occurrences investigated -- all 235 had a text block with NO
+    tool_result block at all -- but defensively covered here since the
+    two are not mutually exclusive in the JSON schema) must still surface
+    both: the text into raw_user_content, and the tool_result into
+    tool_results, rather than one silently suppressing the other."""
+    raw = {
+        "type": "user",
+        "uuid": "tx2",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "sessionId": "s-textblock2",
+        "message": {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "補足コメント"},
+                {"type": "tool_result", "tool_use_id": "tu1", "content": "done", "is_error": False},
+            ],
+        },
+    }
+
+    event, warning = parse_line(raw, line_number=1)
+
+    assert warning is None
+    assert event is not None
+    assert event.raw_user_content == "補足コメント"
+    assert len(event.tool_results) == 1
+    assert event.tool_results[0].tool_use_id == "tu1"
+
+
+def test_parse_user_event_with_list_content_only_tool_result_leaves_raw_user_content_none():
+    """A pure tool_result-only user event (the dominant real-data shape,
+    11374/13225 occurrences investigated) must still leave
+    raw_user_content as None, exactly as before this fix -- this is the
+    regression guard proving the text-block fix does not turn every
+    tool_result-only event into a spurious turn boundary."""
+    raw = {
+        "type": "user",
+        "uuid": "tx3",
+        "timestamp": "2026-01-01T00:00:00Z",
+        "sessionId": "s-textblock3",
+        "message": {
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "tu2", "content": "ok", "is_error": False}],
+        },
+    }
+
+    event, warning = parse_line(raw, line_number=1)
+
+    assert warning is None
+    assert event is not None
+    assert event.raw_user_content is None
