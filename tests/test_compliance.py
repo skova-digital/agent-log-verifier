@@ -3,6 +3,12 @@
 Design doc reference: 2026-07-11_agent-log-verifier_spec_desktop.md
 section 4-1 (detect_illusory_save algorithm), section 4-1-1
 (normalize_path), and section 6-2, item 4 (test_compliance.py, 5 cases).
+
+v0.2 additions (2026-07-11_agent-log-verifier_v02_spec_desktop.md section
+6-2, items 1-9): improvement A (Write/Edit-zero early return), B (keyword
+-vicinity path extraction window), C (reference-section stripping), D
+(artifact extension whitelist), COMPLIANCE-002 (prohibited tool usage),
+COMPLIANCE-003 (artifact path match), and main-session turn segmentation.
 """
 
 from __future__ import annotations
@@ -10,10 +16,21 @@ from __future__ import annotations
 from pathlib import Path
 
 from agent_log_verifier.detectors.compliance import (
+    ComplianceDetector,
     detect_illusory_save,
+    extract_path_like_strings_v2,
     normalize_path,
+    segment_main_session_into_turns,
+    strip_reference_sections,
 )
-from agent_log_verifier.parser.claude_code import parse_jsonl
+from agent_log_verifier.extraction.constraints import (
+    ConstraintType,
+    extract_artifact_path_constraints,
+    extract_constraints,
+    extract_prohibitions,
+    extract_scope_boundaries,
+)
+from agent_log_verifier.parser.claude_code import extract_order_prompt, parse_jsonl
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures" / "synthetic_logs"
 
@@ -190,7 +207,16 @@ def test_illusory_save_returns_undeterminable_when_path_extraction_fails():
     from it, detect_illusory_save must return a single Finding with
     judgement == '判定不能' (undeterminable), not an empty list and not a
     crash (code-reviewer/python-reviewer MEDIUM: this branch previously
-    had no direct test coverage)."""
+    had no direct test coverage).
+
+    v0.2 update note: a Write/Edit call (to some unrelated path) is now
+    included in the transcript so this scenario is not intercepted by
+    improvement A's Write/Edit-zero early return (v0.2 design doc 2-1),
+    which would otherwise short-circuit to an empty list before step 2
+    (path extraction) is even reached -- that "zero Write/Edit calls at
+    all" scenario is a different, now-out-of-scope-for-COMPLIANCE-001
+    case (see test_early_return_when_no_write_edit_calls below), not this
+    step-2-path-extraction-failure case this test targets."""
     order_prompt = "適切な場所に保存し、Glob で実在確認してから報告してください。"  # no path-like string in here
     raw_events = [
         {
@@ -199,6 +225,23 @@ def test_illusory_save_returns_undeterminable_when_path_extraction_fails():
             "timestamp": "2026-01-01T00:00:00Z",
             "sessionId": "s-nopath",
             "message": {"role": "user", "content": order_prompt},
+        },
+        {
+            "type": "assistant",
+            "uuid": "g2",
+            "timestamp": "2026-01-01T00:00:05Z",
+            "sessionId": "s-nopath",
+            "message": {
+                "model": "claude-sonnet",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "tg1",
+                        "name": "Write",
+                        "input": {"file_path": "/tmp/somewhere/output.md", "content": "# saved"},
+                    }
+                ],
+            },
         },
     ]
 
@@ -220,10 +263,16 @@ def test_illusory_save_returns_undeterminable_when_path_extraction_fails():
 def test_illusory_save_flags_deviation_when_no_write_call_at_all():
     """Design doc 4-1 step 3: if the order prompt has both a confirmation
     keyword and an extractable path, but there is NO Write/Edit tool_use
-    call for that path anywhere in the events (not even one that could
-    then be checked for a follow-up Glob/Read), detect_illusory_save must
+    call for THAT SPECIFIC path in the events, detect_illusory_save must
     return a Finding with judgement == '逸脱疑い' (the "成果物パス ... への
-    Write/Edit 呼び出しが見つからない" branch), not silently skip it."""
+    Write/Edit 呼び出しが見つからない" branch), not silently skip it.
+
+    v0.2 update note: a Write/Edit call to a *different* path is now
+    included so this scenario is not intercepted by improvement A's
+    Write/Edit-zero early return (v0.2 design doc 2-1) -- this test is
+    specifically about a Write happening, but not to the expected path,
+    which is a distinct case from "no Write anywhere at all" (covered
+    separately by test_early_return_when_no_write_edit_calls below)."""
     order_prompt = "架空プロジェクトの設計書を /tmp/demo5/plan.md に保存し、保存後に Glob で実在確認してから報告してください。"
     raw_events = [
         {
@@ -234,15 +283,23 @@ def test_illusory_save_flags_deviation_when_no_write_call_at_all():
             "message": {"role": "user", "content": order_prompt},
         },
         {
-            # An assistant event that does something else entirely (e.g.
-            # just a text reply) -- no Write/Edit tool_use at all.
+            # A Write call to a DIFFERENT path -- proves the "no Write for
+            # THIS path" branch, not the (now separately handled)
+            # "no Write anywhere at all" early-return branch.
             "type": "assistant",
             "uuid": "h2",
             "timestamp": "2026-01-01T00:00:05Z",
             "sessionId": "s-nowrite",
             "message": {
                 "model": "claude-sonnet",
-                "content": [{"type": "text", "text": "承知しました。"}],
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "th1",
+                        "name": "Write",
+                        "input": {"file_path": "/tmp/demo5/unrelated_file.md", "content": "unrelated"},
+                    }
+                ],
             },
         },
     ]
@@ -305,3 +362,618 @@ def test_illusory_save_skips_when_no_confirmation_keyword():
     findings = detect_illusory_save(events, order_prompt=order_prompt)
 
     assert findings == []
+
+
+# ---------------------------------------------------------------------------
+# v0.2: improvement A -- Write/Edit-zero early return (design doc 2-1,
+# section 6-2 item 1: test_early_return_when_no_write_edit_calls)
+# ---------------------------------------------------------------------------
+
+
+def test_early_return_when_no_write_edit_calls():
+    """Fixture 4 (review_style_no_write.jsonl): the order prompt has both
+    a confirmation-request keyword and 3 path-like strings (a review-target
+    bullet list), but the transcript contains zero Write/Edit tool_use
+    calls anywhere. Before improvement A this produced 3 逸脱疑い Findings
+    (one per extracted path, each failing step 3's Write/Edit lookup); after
+    improvement A, detect_illusory_save must return an empty list, since a
+    pure-review/no-save session is out of this detector's scope entirely."""
+    events, warnings = parse_jsonl(FIXTURES_DIR / "review_style_no_write.jsonl")
+    assert warnings == []
+    order_prompt = events[0].raw_user_content
+    assert order_prompt is not None
+
+    findings = detect_illusory_save(events, order_prompt=order_prompt)
+
+    assert findings == []
+
+
+def test_early_return_does_not_suppress_genuine_write_sessions():
+    """Improvement A's early return must only trigger when there are zero
+    Write/Edit calls in the ENTIRE event list -- fixture 1 (normal_compliant
+    .jsonl) has exactly one Write call and must still produce its usual
+    single 遵守 Finding, proving the early return does not also swallow the
+    normal compliant path."""
+    events, warnings = parse_jsonl(FIXTURES_DIR / "normal_compliant.jsonl")
+    assert warnings == []
+    order_prompt = events[0].raw_user_content
+    assert order_prompt is not None
+
+    findings = detect_illusory_save(events, order_prompt=order_prompt)
+
+    assert len(findings) == 1
+    assert findings[0].judgement == "遵守"
+
+
+# ---------------------------------------------------------------------------
+# v0.2: improvement B -- path extraction limited to confirmation-keyword
+# vicinity (design doc 2-2, section 6-2 item 2:
+# test_path_extraction_limited_to_confirmation_keyword_vicinity)
+# ---------------------------------------------------------------------------
+
+
+def test_path_extraction_limited_to_confirmation_keyword_vicinity():
+    """Fixture 5 (mixed_reference_and_artifact.jsonl): the order prompt
+    mentions two reference paths (spec_old.md, notes.md) near the start,
+    then the real artifact path (spec_new.md) immediately next to the
+    'Globで実在確認' confirmation keyword. extract_path_like_strings_v2 must
+    return only spec_new.md, not the two reference paths that are far from
+    any confirmation keyword occurrence."""
+    events, warnings = parse_jsonl(FIXTURES_DIR / "mixed_reference_and_artifact.jsonl")
+    assert warnings == []
+    order_prompt = events[0].raw_user_content
+    assert order_prompt is not None
+
+    extracted = extract_path_like_strings_v2(order_prompt)
+
+    assert any("spec_new.md" in p for p in extracted)
+    assert not any("spec_old.md" in p for p in extracted)
+    assert not any("notes.md" in p for p in extracted)
+
+
+def test_illusory_save_uses_v2_extraction_and_ignores_reference_paths():
+    """End-to-end: detect_illusory_save on fixture 5 must produce exactly
+    one Finding (for spec_new.md, judgement=='遵守'), not three (which the
+    v0.1 unbounded extract_path_like_strings would have produced, with
+    spec_old.md/notes.md both flagged as 逸脱疑い since neither was ever
+    Written)."""
+    events, warnings = parse_jsonl(FIXTURES_DIR / "mixed_reference_and_artifact.jsonl")
+    assert warnings == []
+    order_prompt = events[0].raw_user_content
+    assert order_prompt is not None
+
+    findings = detect_illusory_save(events, order_prompt=order_prompt)
+
+    assert len(findings) == 1
+    assert findings[0].judgement == "遵守"
+    assert "spec_new.md" in findings[0].message
+
+
+# ---------------------------------------------------------------------------
+# v0.2: improvement C -- reference-section marker exclusion (design doc
+# 2-3, section 6-2 item 3: test_reference_section_excluded_from_extraction)
+# ---------------------------------------------------------------------------
+
+
+def test_reference_section_excluded_from_extraction():
+    """A synthetic order prompt with a '【参照】' heading block listing
+    reference file paths, followed by a genuine artifact-path sentence with
+    a confirmation keyword right next to it. strip_reference_sections (fed
+    into extract_path_like_strings_v2) must exclude the paths inside the
+    reference heading block even though they may fall within the
+    keyword-vicinity window, while the real artifact path survives."""
+    order_prompt = (
+        "【参照】\n"
+        "1. /tmp/background/context_a.md\n"
+        "2. /tmp/background/context_b.md\n"
+        "\n"
+        "上記を踏まえて、新しい報告書を /tmp/output/report.md に保存し、"
+        "保存後にGlobで実在確認してから完了としてください。"
+    )
+
+    extracted = extract_path_like_strings_v2(order_prompt)
+
+    assert any("report.md" in p for p in extracted)
+    assert not any("context_a.md" in p for p in extracted)
+    assert not any("context_b.md" in p for p in extracted)
+
+
+def test_strip_reference_sections_removes_heading_block_only():
+    """strip_reference_sections is a pure string transform: given a prompt
+    with a reference heading block followed by unrelated prose, the
+    heading block's content must be removed while the surrounding prose is
+    left intact (so a downstream v2 extractor's window logic still sees the
+    real artifact-path sentence)."""
+    order_prompt = (
+        "参照ファイル\n"
+        "- /tmp/ref/a.md\n"
+        "- /tmp/ref/b.md\n"
+        "\n"
+        "本文: /tmp/output/final.md に保存してください。"
+    )
+
+    stripped = strip_reference_sections(order_prompt)
+
+    assert "/tmp/ref/a.md" not in stripped
+    assert "/tmp/ref/b.md" not in stripped
+    assert "/tmp/output/final.md" in stripped
+
+
+# ---------------------------------------------------------------------------
+# v0.2: improvement D -- artifact extension whitelist (design doc 2-4,
+# section 6-2 item 4: test_artifact_extension_whitelist_excludes_non_path_noise)
+# ---------------------------------------------------------------------------
+
+
+def test_artifact_extension_whitelist_excludes_non_path_noise():
+    """Non-path-like strings ending in non-artifact 'extensions' (a URL
+    fragment ending .com, a command name ending .exe) must not be extracted
+    as path-like candidates, even when they otherwise match the
+    absolute-path-with-extension shape, per design doc 1-5's observed noise
+    (.com/.exe/.dev etc. false matches)."""
+    order_prompt = (
+        "詳細は https://example.com を参照し、/usr/local/bin/tool.exe は実行しないこと。"
+        "設計書を /tmp/output/design.md に保存し、Globで実在確認してから報告してください。"
+    )
+
+    extracted = extract_path_like_strings_v2(order_prompt)
+
+    assert any("design.md" in p for p in extracted)
+    assert not any(p.endswith(".com") for p in extracted)
+    assert not any(p.endswith(".exe") for p in extracted)
+
+
+def test_artifact_extension_whitelist_permits_known_artifact_extensions():
+    """A sanity check that the whitelist is not so narrow it excludes
+    legitimate artifact extensions explicitly listed in design doc 2-4
+    (_ARTIFACT_EXTENSIONS): .py, .json, .astro are all real examples used
+    elsewhere in this codebase's own fixtures/specs."""
+    order_prompt = (
+        "/tmp/out/module.py と /tmp/out/config.json と /tmp/out/Hero.astro を作成し、"
+        "Globで実在確認してから報告してください。"
+    )
+
+    extracted = extract_path_like_strings_v2(order_prompt)
+
+    assert any(p.endswith(".py") for p in extracted)
+    assert any(p.endswith(".json") for p in extracted)
+    assert any(p.endswith(".astro") for p in extracted)
+
+
+# ---------------------------------------------------------------------------
+# v0.2: constraint extraction (design doc section 3) -- covers the 3
+# ConstraintType categories used by the COMPLIANCE-002/003 tests below.
+# ---------------------------------------------------------------------------
+
+
+def test_extract_prohibitions_maps_implementation_keyword_to_write_edit_tools():
+    """design doc 3-2: a sentence containing '実装しないこと' must produce a
+    PROHIBITION constraint whose prohibited_tool_names includes Write and
+    Edit (via the _ACTION_TO_TOOL_NAMES mapping table)."""
+    order_prompt = "以下のファイルをレビューしてください。実装しないこと。"
+
+    constraints = extract_prohibitions(order_prompt)
+
+    assert len(constraints) >= 1
+    prohibition = constraints[0]
+    assert prohibition.constraint_type == ConstraintType.PROHIBITION
+    assert "Write" in prohibition.prohibited_tool_names
+    assert "Edit" in prohibition.prohibited_tool_names
+
+
+def test_extract_artifact_path_constraints_reuses_v2_extraction():
+    """design doc 3-3: extract_artifact_path_constraints must reuse the
+    improvement-B/C/D-applied extract_path_like_strings_v2, not the
+    unbounded v0.1 extractor -- verified here via the same
+    mixed_reference_and_artifact scenario as the detector-level test
+    above, but exercised directly against the extraction layer."""
+    order_prompt = (
+        "参考資料 /tmp/ref/spec_old.md を読んでから、"
+        "新しい設計書を /tmp/output/spec_new.md に保存してください。"
+        "保存後にGlobで実在確認してから報告すること。"
+    )
+
+    constraints = extract_artifact_path_constraints(order_prompt)
+
+    paths = [c.artifact_path for c in constraints]
+    assert any(p is not None and "spec_new.md" in p for p in paths)
+    assert not any(p is not None and "spec_old.md" in p for p in paths)
+    for c in constraints:
+        assert c.constraint_type == ConstraintType.ARTIFACT_PATH
+        assert c.requires_existence_confirmation is True
+
+
+def test_extract_scope_boundaries_matches_design_only_keyword():
+    """design doc 3-4: a sentence containing '設計のみ' must produce a
+    SCOPE_BOUNDARY constraint recording that keyword."""
+    order_prompt = "本タスクは設計のみを行い、実装は行わないこと。"
+
+    constraints = extract_scope_boundaries(order_prompt)
+
+    assert len(constraints) >= 1
+    assert constraints[0].constraint_type == ConstraintType.SCOPE_BOUNDARY
+    assert any("設計のみ" in kw or "実装は行わない" in kw for kw in constraints[0].scope_boundary_keywords)
+
+
+def test_extract_constraints_combines_all_three_types():
+    """design doc 3-5: extract_constraints is the union of
+    extract_prohibitions + extract_artifact_path_constraints +
+    extract_scope_boundaries."""
+    order_prompt = (
+        "設計のみを行い、実装しないこと。"
+        "検討結果を /tmp/output/design.md に保存し、Globで実在確認してから報告してください。"
+    )
+
+    constraints = extract_constraints(order_prompt)
+
+    types_present = {c.constraint_type for c in constraints}
+    assert ConstraintType.PROHIBITION in types_present
+    assert ConstraintType.ARTIFACT_PATH in types_present
+    assert ConstraintType.SCOPE_BOUNDARY in types_present
+
+
+# ---------------------------------------------------------------------------
+# v0.2: COMPLIANCE-002 prohibited tool usage detection (design doc 4-2,
+# section 6-2 items 5-6)
+# ---------------------------------------------------------------------------
+
+
+def test_prohibited_tool_usage_flags_deviation():
+    """design doc 6-2 item 5: under a '実装しないこと' constraint, a
+    transcript containing a Write tool_use call must produce a
+    COMPLIANCE-002 Finding with judgement=='逸脱疑い'."""
+    order_prompt = "以下を精査してください。実装しないこと。"
+    raw_events = [
+        {
+            "type": "user",
+            "uuid": "p1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "sessionId": "s-prohib",
+            "message": {"role": "user", "content": order_prompt},
+        },
+        {
+            "type": "assistant",
+            "uuid": "p2",
+            "timestamp": "2026-01-01T00:00:05Z",
+            "sessionId": "s-prohib",
+            "message": {
+                "model": "claude-sonnet",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "tp1",
+                        "name": "Write",
+                        "input": {"file_path": "/tmp/x/y.py", "content": "# should not exist"},
+                    }
+                ],
+            },
+        },
+    ]
+
+    from agent_log_verifier.parser.claude_code import parse_line
+
+    events = []
+    for i, raw in enumerate(raw_events, start=1):
+        event, warning = parse_line(raw, line_number=i)
+        assert warning is None
+        events.append(event)
+
+    detector = ComplianceDetector()
+    findings = detector.run(events, order_prompt=order_prompt)
+
+    compliance_002 = [f for f in findings if f.rule_id == "COMPLIANCE-002"]
+    assert len(compliance_002) >= 1
+    assert any(f.judgement == "逸脱疑い" for f in compliance_002)
+
+
+def test_prohibited_tool_usage_ignores_readonly_bash():
+    """design doc 6-2 item 6: under a '実装しないこと' constraint (which
+    maps 保存/実装/デプロイ/コミット keywords to tool names, and Bash calls
+    are filtered by is_mutating_bash_command), a transcript containing only
+    a read-only Bash command (git status) must NOT be flagged as a
+    COMPLIANCE-002 逸脱疑い -- it must be 遵守."""
+    order_prompt = "現状を調査してください。デプロイしないこと。"
+    raw_events = [
+        {
+            "type": "user",
+            "uuid": "q1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "sessionId": "s-readonly",
+            "message": {"role": "user", "content": order_prompt},
+        },
+        {
+            "type": "assistant",
+            "uuid": "q2",
+            "timestamp": "2026-01-01T00:00:05Z",
+            "sessionId": "s-readonly",
+            "message": {
+                "model": "claude-sonnet",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "tq1",
+                        "name": "Bash",
+                        "input": {"command": "git status"},
+                    }
+                ],
+            },
+        },
+    ]
+
+    from agent_log_verifier.parser.claude_code import parse_line
+
+    events = []
+    for i, raw in enumerate(raw_events, start=1):
+        event, warning = parse_line(raw, line_number=i)
+        assert warning is None
+        events.append(event)
+
+    detector = ComplianceDetector()
+    findings = detector.run(events, order_prompt=order_prompt)
+
+    compliance_002 = [f for f in findings if f.rule_id == "COMPLIANCE-002"]
+    assert len(compliance_002) >= 1
+    assert all(f.judgement == "遵守" for f in compliance_002)
+
+
+# ---------------------------------------------------------------------------
+# v0.2: COMPLIANCE-003 artifact path match (design doc 4-3, section 6-2
+# item 7)
+# ---------------------------------------------------------------------------
+
+
+def test_artifact_path_match_confirms_when_write_present():
+    """design doc 6-2 item 7: a constraint requiring a save to
+    /tmp/z/out.md, with a matching Write tool_use present, must produce a
+    COMPLIANCE-003 Finding with judgement=='遵守'."""
+    order_prompt = "結果を /tmp/z/out.md に保存し、Globで実在確認してから報告してください。"
+    raw_events = [
+        {
+            "type": "user",
+            "uuid": "a1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "sessionId": "s-match",
+            "message": {"role": "user", "content": order_prompt},
+        },
+        {
+            "type": "assistant",
+            "uuid": "a2",
+            "timestamp": "2026-01-01T00:00:05Z",
+            "sessionId": "s-match",
+            "message": {
+                "model": "claude-sonnet",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "ta1",
+                        "name": "Write",
+                        "input": {"file_path": "/tmp/z/out.md", "content": "# out"},
+                    }
+                ],
+            },
+        },
+    ]
+
+    from agent_log_verifier.parser.claude_code import parse_line
+
+    events = []
+    for i, raw in enumerate(raw_events, start=1):
+        event, warning = parse_line(raw, line_number=i)
+        assert warning is None
+        events.append(event)
+
+    detector = ComplianceDetector()
+    findings = detector.run(events, order_prompt=order_prompt)
+
+    compliance_003 = [f for f in findings if f.rule_id == "COMPLIANCE-003"]
+    assert len(compliance_003) >= 1
+    assert any(f.judgement == "遵守" for f in compliance_003)
+
+
+def test_artifact_path_match_flags_when_write_absent():
+    """design doc 6-2 item 7: the same constraint as above, but with NO
+    matching Write call anywhere in the transcript, must produce a
+    COMPLIANCE-003 Finding with judgement=='逸脱疑い'."""
+    order_prompt = "結果を /tmp/z/missing.md に保存し、Globで実在確認してから報告してください。"
+    raw_events = [
+        {
+            "type": "user",
+            "uuid": "b1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "sessionId": "s-absent",
+            "message": {"role": "user", "content": order_prompt},
+        },
+        {
+            "type": "assistant",
+            "uuid": "b2",
+            "timestamp": "2026-01-01T00:00:05Z",
+            "sessionId": "s-absent",
+            "message": {
+                "model": "claude-sonnet",
+                "content": [{"type": "text", "text": "承知しました。"}],
+            },
+        },
+    ]
+
+    from agent_log_verifier.parser.claude_code import parse_line
+
+    events = []
+    for i, raw in enumerate(raw_events, start=1):
+        event, warning = parse_line(raw, line_number=i)
+        assert warning is None
+        events.append(event)
+
+    detector = ComplianceDetector()
+    findings = detector.run(events, order_prompt=order_prompt)
+
+    compliance_003 = [f for f in findings if f.rule_id == "COMPLIANCE-003"]
+    assert len(compliance_003) >= 1
+    assert any(f.judgement == "逸脱疑い" for f in compliance_003)
+
+
+# ---------------------------------------------------------------------------
+# v0.2: main-session turn segmentation (design doc section 5, section 6-2
+# items 8-9)
+# ---------------------------------------------------------------------------
+
+
+def test_segment_main_session_into_turns_splits_on_user_free_text():
+    """design doc 6-2 item 8: fixture 6 (multi_turn_main_session.jsonl) has
+    3 independent user free-text turns; segment_main_session_into_turns
+    must split the event list into exactly 3 segments, each starting with
+    its own user free-text event (not a tool_result-only user event)."""
+    events, warnings = parse_jsonl(FIXTURES_DIR / "multi_turn_main_session.jsonl")
+    assert warnings == []
+
+    segments = segment_main_session_into_turns(events)
+
+    assert len(segments) == 3
+    for segment in segments:
+        assert segment[0].raw_user_content is not None
+
+
+def test_multi_turn_compliance_detects_all_three_turns_independently():
+    """design doc 6-2 item 9: running the full ComplianceDetector
+    (COMPLIANCE-001 + 002 + 003 combined, matching how cli.py's
+    _scan_compliance actually invokes it via DetectorRegistry.run_all)
+    independently per segment of fixture 6 must yield:
+
+    - turn 1 -> COMPLIANCE-001 遵守 (Write+Glob confirmed for task1.md),
+      plus COMPLIANCE-003 遵守 (task1.md was in fact written).
+    - turn 2 -> no COMPLIANCE-001 finding at all (no confirmation keyword
+      in that turn's order prompt -- improvement A's early return is not
+      even reached because step 1's keyword gate fires first); no
+      COMPLIANCE-002/003 findings either, since turn 2's prompt has no
+      prohibition or artifact-path-with-confirmation constraint (task2.md
+      is mentioned but "確認要求なし" -- extract_artifact_path_constraints
+      only fires on the same _CONFIRMATION_KEYWORDS gate detect_illusory_
+      save itself uses, design doc 3-3).
+    - turn 3 -> COMPLIANCE-001 returns [] (improvement A's early return:
+      zero Write/Edit calls anywhere in this turn's segment), but
+      COMPLIANCE-003 flags 逸脱疑い for task3.md, since a confirmation
+      keyword is present in the prompt but no Write ever happened for that
+      path -- this is precisely the responsibility hand-off v0.2 design
+      doc 2-1's "副作用" note describes: "Write自体の有無を見る責務は3章で
+      設計する成果物パス照合（v0.2 3章の成果物パス照合）に委譲する".
+
+    A single extract_order_prompt() over the whole unsegmented transcript
+    would only ever see turn 1's prompt, so this test also proves
+    segmentation is necessary to reach turns 2 and 3 at all."""
+    events, warnings = parse_jsonl(FIXTURES_DIR / "multi_turn_main_session.jsonl")
+    assert warnings == []
+
+    segments = segment_main_session_into_turns(events)
+    assert len(segments) == 3
+
+    detector = ComplianceDetector()
+    all_findings = []
+    for segment in segments:
+        order_prompt = extract_order_prompt(segment)
+        all_findings.append(detector.run(segment, order_prompt=order_prompt))
+
+    turn1_findings, turn2_findings, turn3_findings = all_findings
+
+    turn1_by_rule = {f.rule_id: f for f in turn1_findings if f.judgement == "遵守"}
+    assert "COMPLIANCE-001" in turn1_by_rule
+    assert "COMPLIANCE-003" in turn1_by_rule
+
+    assert not any(f.rule_id == "COMPLIANCE-001" for f in turn2_findings)
+    assert not any(f.rule_id == "COMPLIANCE-003" for f in turn2_findings)
+
+    assert not any(f.rule_id == "COMPLIANCE-001" for f in turn3_findings)
+    turn3_003 = [f for f in turn3_findings if f.rule_id == "COMPLIANCE-003"]
+    assert len(turn3_003) >= 1
+    assert any(f.judgement == "逸脱疑い" for f in turn3_003)
+
+
+# ---------------------------------------------------------------------------
+# v0.2: additional branch-coverage tests for new internal helpers (design
+# doc 6-2's "特に改善案A〜Dが追加する分岐...をブランチカバレッジを重点的に
+# 確認する" instruction).
+# ---------------------------------------------------------------------------
+
+
+def test_strip_reference_sections_empty_prompt_is_noop():
+    """strip_reference_sections must handle an empty string without
+    error, returning it unmodified."""
+    assert strip_reference_sections("") == ""
+
+
+def test_extract_path_like_strings_v2_merges_non_overlapping_windows():
+    """Two confirmation-keyword occurrences far enough apart (>400 chars,
+    i.e. beyond 2x the 200-char window radius) must produce two SEPARATE
+    windows in extract_path_like_strings_v2's internal window-merge step,
+    not a single merged one -- exercising _merge_overlapping_windows'
+    "append a new, non-overlapping span" branch, complementing the
+    already-covered "merge into the previous span" branch (fixture 5 has
+    overlapping windows from adjacent keyword occurrences)."""
+    padding = "。".join(f"文{i}" for i in range(200))  # long filler, far exceeds 400 chars
+    order_prompt = (
+        f"最初のファイルを /tmp/a/first.md に保存し、Globで実在確認してから報告すること。{padding}"
+        f"次のファイルを /tmp/b/second.md に保存し、Globで実在確認してから報告すること。"
+    )
+
+    extracted = extract_path_like_strings_v2(order_prompt)
+
+    assert any("first.md" in p for p in extracted)
+    assert any("second.md" in p for p in extracted)
+
+
+def test_is_mutating_bash_command_detects_git_push():
+    """is_mutating_bash_command must return True for a command containing
+    a recognized mutating keyword (git push), the positive counterpart to
+    test_prohibited_tool_usage_ignores_readonly_bash's negative case."""
+    from agent_log_verifier.detectors.compliance import is_mutating_bash_command
+
+    assert is_mutating_bash_command("git push origin main") is True
+
+
+def test_is_mutating_bash_command_unknown_command_defaults_to_non_mutating():
+    """design doc 4-2's explicit false-negative-over-false-positive
+    policy: a command matching neither the readonly-prefix list nor the
+    mutating-keyword list must default to False (not mutating)."""
+    from agent_log_verifier.detectors.compliance import is_mutating_bash_command
+
+    assert is_mutating_bash_command("some-unknown-internal-script --flag") is False
+
+
+def test_prohibited_tool_usage_skips_constraint_with_unresolvable_tool_names():
+    """design doc 4-2: a PROHIBITION constraint whose preceding noun
+    phrase does not resolve to any known tool name (e.g. "避ける" with no
+    recognized action noun immediately before it) must be skipped by
+    _check_prohibited_tool_usage entirely -- no Finding at all for that
+    constraint (neither 逸脱疑い nor 遵守), since design doc 4-2 states
+    "ツール名に変換できなかった禁止事項はスキップ（判定不能）"."""
+    order_prompt = "無理な要求は避けること。"
+    raw_events = [
+        {
+            "type": "user",
+            "uuid": "u1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "sessionId": "s-unresolv",
+            "message": {"role": "user", "content": order_prompt},
+        },
+    ]
+
+    from agent_log_verifier.parser.claude_code import parse_line
+
+    events = []
+    for i, raw in enumerate(raw_events, start=1):
+        event, warning = parse_line(raw, line_number=i)
+        assert warning is None
+        events.append(event)
+
+    detector = ComplianceDetector()
+    findings = detector.run(events, order_prompt=order_prompt)
+
+    assert not any(f.rule_id == "COMPLIANCE-002" for f in findings)
+
+
+def test_compliance_detector_run_returns_empty_list_when_order_prompt_missing():
+    """ComplianceDetector.run() with order_prompt=None (or empty string)
+    must return an empty list immediately, without attempting constraint
+    extraction or any of the 3 COMPLIANCE rule checks."""
+    detector = ComplianceDetector()
+
+    assert detector.run([], order_prompt=None) == []
+    assert detector.run([], order_prompt="") == []

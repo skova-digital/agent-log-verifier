@@ -3,6 +3,13 @@
 Design doc reference: 2026-07-11_agent-log-verifier_spec_desktop.md
 section 6-2, item 5 (test_cli_integration.py, recommended but treated as
 required here for end-to-end wiring confidence).
+
+v0.2 addition: 2026-07-11_agent-log-verifier_v02_spec_desktop.md section
+5-3 (run_scan's main-session turn-segmentation loop, integration-level
+coverage complementing test_multi_turn_compliance_detects_all_three_
+turns_independently in test_compliance.py, which exercises the same
+fixture at the detector-call level rather than through the CLI's run_scan
+orchestration).
 """
 
 from __future__ import annotations
@@ -17,8 +24,18 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures" / "synthetic_logs"
 
 def test_scan_command_outputs_json_format(tmp_path, capsys):
     """`alv scan <fixture> --format json` must print valid JSON containing
-    the expected top-level keys and at least one compliance Finding for
-    the illusory_save fixture (which should trigger a '逸脱疑い' Finding)."""
+    the expected top-level keys and a compliance Finding for the
+    illusory_save fixture.
+
+    v0.2 update note: this fixture has a Write call but no follow-up
+    Glob/Read confirmation. With COMPLIANCE-002/003 now also wired into
+    ComplianceDetector.run() (v0.2 design doc 4-1), this fixture correctly
+    produces 2 findings, not 1: COMPLIANCE-001 flags 逸脱疑い (the
+    post-save confirmation procedure was skipped), while COMPLIANCE-003
+    reports 遵守 (the write to the expected path did in fact happen -- it
+    is COMPLIANCE-001's confirmation *procedure*, not the save itself,
+    that is missing). These are two independent, correctly-differing
+    judgements about the same path, not a duplicate finding."""
     fixture_path = FIXTURES_DIR / "illusory_save.jsonl"
 
     exit_code = main(["scan", str(fixture_path), "--format", "json"])
@@ -32,8 +49,10 @@ def test_scan_command_outputs_json_format(tmp_path, capsys):
     assert "sessions" in payload
     assert "findings" in payload
     assert "compliance" in payload["findings"]
-    assert len(payload["findings"]["compliance"]) == 1
-    assert payload["findings"]["compliance"][0]["judgement"] == "逸脱疑い"
+
+    by_rule = {f["rule_id"]: f for f in payload["findings"]["compliance"]}
+    assert by_rule["COMPLIANCE-001"]["judgement"] == "逸脱疑い"
+    assert by_rule["COMPLIANCE-003"]["judgement"] == "遵守"
 
 
 def test_scan_command_writes_markdown_to_output_file(tmp_path):
@@ -214,3 +233,37 @@ def test_extract_order_prompt_falls_back_to_parent_tool_use_prompt_via_cli(capsy
     # the detector ran, meaning some order_prompt value -- even if it's
     # None -- was threaded through without an exception).
     assert "compliance" in payload["findings"] or payload["findings"].get("compliance") == []
+
+
+def test_scan_command_segments_multi_turn_main_session(capsys):
+    """v0.2 design doc 5-3: `alv scan` on a main-session JSONL with 3
+    independent user free-text turns (multi_turn_main_session.jsonl,
+    resembling design doc 5-1's real-data finding of up to 245 turns per
+    main session) must report compliance findings from ALL 3 turns, not
+    just the first. Before segmentation was wired into run_scan, a single
+    unsegmented extract_order_prompt(events) call would only ever see turn
+    1's prompt, so this test (unlike test_multi_turn_compliance_detects_
+    all_three_turns_independently in test_compliance.py, which calls
+    ComplianceDetector.run() directly per pre-segmented turn) exercises
+    the actual CLI/run_scan wiring end-to-end."""
+    fixture_path = FIXTURES_DIR / "multi_turn_main_session.jsonl"
+
+    exit_code = main(["scan", str(fixture_path), "--format", "json"])
+
+    assert exit_code == 0
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+
+    compliance_findings = payload["findings"]["compliance"]
+
+    # Turn 1's task1.md is both COMPLIANCE-001 遵守 (Write+Glob confirmed)
+    # and COMPLIANCE-003 遵守 (the write happened). Turn 3's task3.md has
+    # a confirmation keyword but no Write anywhere in that turn, so
+    # COMPLIANCE-003 must report 逸脱疑い for it -- proving the CLI
+    # actually reached turn 3's constraints, not just turn 1's.
+    messages = " ".join(f["message"] for f in compliance_findings)
+    assert "task1.md" in messages
+    assert "task3.md" in messages
+
+    task3_findings = [f for f in compliance_findings if "task3.md" in f["message"]]
+    assert any(f["judgement"] == "逸脱疑い" for f in task3_findings)
