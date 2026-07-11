@@ -158,7 +158,7 @@ def _make_handler(state: _ScanState) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(encoded)
 
         def do_GET(self) -> None:  # noqa: N802 (stdlib-mandated method name)
-            scan_target, sessions, findings, _generated_at = state.snapshot()
+            scan_target, sessions, findings, generated_at = state.snapshot()
 
             if self.path == "/":
                 html_text = render_live_shell_html(
@@ -169,7 +169,7 @@ def _make_handler(state: _ScanState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if self.path == "/fragment.html":
-                fragment = render_fragment_html(sessions=sessions, findings=findings)
+                fragment = render_fragment_html(sessions=sessions, findings=findings, generated_at=generated_at)
                 self._send_text(status=200, content_type="text/html", body=fragment)
                 return
 

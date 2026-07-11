@@ -531,18 +531,37 @@ _JS = """
   function applyLivenessVisibility() {
     var showAllBuckets = document.getElementById('toggle-show-stale').getAttribute('aria-pressed') === 'true';
     var pageLimit = parseInt(document.getElementById('liveness-body').getAttribute('data-page-limit') || '20', 10);
+    // Paginate within the *eligible* (bucket-filtered) set, not the raw
+    // row index -- otherwise hidden stale rows consume the page budget
+    // and a lone running agent past index 20 would never show.
+    var eligible = 0;
+    var shown = 0;
     document.querySelectorAll('#liveness-body tr.liveness-row').forEach(function (row) {
       var defaultVisible = row.getAttribute('data-default-visible') === '1';
-      var idx = parseInt(row.getAttribute('data-row-index'), 10);
       var bucketHidden = !showAllBuckets && !defaultVisible;
-      var pageHidden = idx >= pageLimit;
+      var pageHidden = false;
+      if (!bucketHidden) {
+        pageHidden = eligible >= pageLimit;
+        eligible += 1;
+      }
       row.hidden = bucketHidden || pageHidden;
+      if (!row.hidden) { shown += 1; }
     });
     var moreBtn = document.getElementById('liveness-show-more');
-    if (moreBtn) {
-      var totalRows = document.querySelectorAll('#liveness-body tr.liveness-row').length;
-      moreBtn.hidden = pageLimit >= totalRows;
+    if (moreBtn) { moreBtn.hidden = pageLimit >= eligible; }
+    // Friendly empty state: with 0 visible rows the table would otherwise
+    // be a bare header, which reads as "broken" rather than "all clear".
+    var emptyRow = document.getElementById('liveness-empty-state');
+    if (!emptyRow) {
+      var body = document.getElementById('liveness-body');
+      if (body) {
+        emptyRow = document.createElement('tr');
+        emptyRow.id = 'liveness-empty-state';
+        emptyRow.innerHTML = '<td colspan="5" class="empty">現在表示対象のエージェントはありません（走行中・直近の停止疑いとも 0）。「終了（推定）も表示」で過去分を確認できます。</td>';
+        body.appendChild(emptyRow);
+      }
     }
+    if (emptyRow) { emptyRow.hidden = shown !== 0; }
   }
 
   var showStaleBtn = document.getElementById('toggle-show-stale');
@@ -900,9 +919,11 @@ _LIVE_JS = """
 (function () {
   var POLL_INTERVAL_MS = window.__ALV_POLL_INTERVAL_MS__ || 10000;
   var lastUpdatedAt = null;
+  var paused = false;
   var container = document.getElementById('alv-live-container');
   var statusEl = document.getElementById('alv-live-status');
   var indicatorEl = document.getElementById('alv-live-indicator');
+  var pauseBtn = document.getElementById('alv-pause-btn');
 
   function rewireInteractiveBits() {
     // Fragment swap replaces the DOM wholesale, so _JS's click handlers
@@ -916,12 +937,64 @@ _LIVE_JS = """
     runDashboardJs();
   }
 
+  // The 10s fragment swap must not reset what the user is looking at
+  // (selected tab / toggles / filter / pagination / scroll position) --
+  // capture the interactive state before the swap and write it back
+  // onto the fresh DOM afterwards, so runDashboardJs()'s initial
+  // apply*Visibility() passes run against the restored state.
+  function captureUiState() {
+    var s = { scrollY: window.scrollY };
+    var selTab = document.querySelector('.tab-btn[aria-selected="true"]');
+    if (selTab) { s.tab = selTab.getAttribute('data-tab-target'); }
+    var st = document.getElementById('toggle-show-stale');
+    if (st) { s.stale = st.getAttribute('aria-pressed'); }
+    var sp = document.getElementById('toggle-show-past');
+    if (sp) { s.past = sp.getAttribute('aria-pressed'); }
+    var jf = document.querySelector('#compliance-filters button[aria-pressed="true"]');
+    if (jf) { s.judge = jf.getAttribute('data-judgement-filter'); }
+    var lb = document.getElementById('liveness-body');
+    if (lb) { s.livLimit = lb.getAttribute('data-page-limit'); }
+    var cb = document.getElementById('compliance-body');
+    if (cb) { s.compLimit = cb.getAttribute('data-page-limit'); }
+    return s;
+  }
+
+  function restoreUiState(s) {
+    if (!s) { return; }
+    if (s.tab) {
+      document.querySelectorAll('.tab-btn').forEach(function (b) {
+        b.setAttribute('aria-selected', b.getAttribute('data-tab-target') === s.tab ? 'true' : 'false');
+      });
+      document.querySelectorAll('.tab-panel').forEach(function (p) {
+        p.hidden = p.id !== s.tab;
+      });
+    }
+    var st = document.getElementById('toggle-show-stale');
+    if (st && s.stale === 'true') {
+      st.setAttribute('aria-pressed', 'true');
+      st.textContent = '終了（推定）を隠す';
+    }
+    var sp = document.getElementById('toggle-show-past');
+    if (sp && s.past === 'true') { sp.setAttribute('aria-pressed', 'true'); }
+    if (s.judge) {
+      document.querySelectorAll('#compliance-filters button').forEach(function (b) {
+        b.setAttribute('aria-pressed', b.getAttribute('data-judgement-filter') === s.judge ? 'true' : 'false');
+      });
+    }
+    var lb = document.getElementById('liveness-body');
+    if (lb && s.livLimit) { lb.setAttribute('data-page-limit', s.livLimit); }
+    var cb = document.getElementById('compliance-body');
+    if (cb && s.compLimit) { cb.setAttribute('data-page-limit', s.compLimit); }
+    window.scrollTo(0, s.scrollY || 0);
+  }
+
   function setIndicator(state) {
-    // state: 'updating' | 'ok' | 'error'
+    // state: 'updating' | 'ok' | 'error' | 'paused'
     indicatorEl.className = 'live-indicator live-indicator-' + state;
   }
 
   function refresh() {
+    if (paused) { return; }
     setIndicator('updating');
     fetch('/fragment.html', { cache: 'no-store' })
       .then(function (res) {
@@ -929,7 +1002,10 @@ _LIVE_JS = """
         return res.text();
       })
       .then(function (htmlText) {
+        if (paused) { return; }
+        var ui = captureUiState();
         container.innerHTML = htmlText;
+        restoreUiState(ui);
         rewireInteractiveBits();
         lastUpdatedAt = new Date();
         setIndicator('ok');
@@ -942,7 +1018,16 @@ _LIVE_JS = """
   function tickStatusLabel() {
     if (!lastUpdatedAt) { return; }
     var seconds = Math.floor((new Date() - lastUpdatedAt) / 1000);
-    statusEl.textContent = '最終更新: ' + seconds + '秒前';
+    statusEl.textContent = (paused ? '一時停止中 / ' : '') + '最終更新: ' + seconds + '秒前';
+  }
+
+  if (pauseBtn) {
+    pauseBtn.addEventListener('click', function () {
+      paused = !paused;
+      pauseBtn.textContent = paused ? '再開' : '一時停止';
+      setIndicator(paused ? 'paused' : 'ok');
+      if (!paused) { refresh(); }
+    });
   }
 
   refresh();
@@ -962,6 +1047,18 @@ _LIVE_CSS_EXTRA = """
 }
 .live-indicator-updating { background: var(--info); animation: alv-pulse 0.9s ease-in-out infinite; }
 .live-indicator-ok { background: var(--ok); }
+.live-indicator-paused { background: var(--muted); }
+.pause-btn {
+  margin-left: auto;
+  font-size: 0.75rem;
+  padding: 0.3rem 0.9rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+}
+.pause-btn:hover { border-color: var(--muted); color: var(--text); }
 .live-indicator-error { background: var(--bad); }
 @keyframes alv-pulse {
   0%, 100% { opacity: 1; }
@@ -1005,6 +1102,7 @@ def render_live_shell_html(*, scan_target: str, poll_interval_seconds: float) ->
   <span class="sub">対象: {_esc(scan_target)}</span>
   <span class="sub"><span id="alv-live-indicator" class="live-indicator live-indicator-updating"></span>
     <span id="alv-live-status">最終更新: -</span></span>
+  <button id="alv-pause-btn" class="pause-btn" type="button">一時停止</button>
 </header>
 <main>
   <div id="alv-live-container">
