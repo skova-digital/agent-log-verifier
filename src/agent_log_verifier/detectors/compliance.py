@@ -82,10 +82,28 @@ _PATH_LIKE_PATTERN = re.compile(
 # group is restricted to _ARTIFACT_EXTENSIONS instead of any [A-Za-z0-9]+
 # run, eliminating the non-path noise documented in design doc 1-5 (.com/
 # .exe/.dev/.company/.write/.claude/.test etc. false matches).
-_ARTIFACT_EXTENSION_ALTERNATION = "|".join(_ARTIFACT_EXTENSIONS)
+#
+# [HIGH fix, python-reviewer 2026-07-11] Regex alternation matches the
+# FIRST alternative that succeeds textually, not the longest one. With
+# _ARTIFACT_EXTENSIONS' original declaration order ("ts" listed before
+# "tsx", "js" listed before "jsx"/"mjs"), a path ending in .tsx matched
+# the "ts" branch and stopped there, leaving the trailing "x" outside the
+# match -- i.e. /path/Component.tsx was silently extracted (and later
+# compared/normalized/reported) as /path/Component.ts, a DIFFERENT, wrong
+# extension, not merely a rejected match. Two independent fixes are
+# combined here per the reviewer's prescription: (1) alternatives are
+# sorted longest-first so "tsx" is tried before "ts" and "jsx"/"mjs"
+# before "js", making the ordering issue itself immaterial regardless of
+# the source tuple's declaration order; (2) a negative lookahead
+# `(?![A-Za-z0-9])` is appended after the extension group so that even if
+# a shorter alternative matches first for some future extension pair not
+# yet in this list, it cannot succeed while more identifier characters
+# immediately follow (which would indicate a longer/different real
+# extension was truncated).
+_ARTIFACT_EXTENSION_ALTERNATION = "|".join(sorted(_ARTIFACT_EXTENSIONS, key=len, reverse=True))
 _PATH_LIKE_PATTERN_V2 = re.compile(
-    r"(?:[A-Za-z]:\\[^\s、。]+\.(?:" + _ARTIFACT_EXTENSION_ALTERNATION + r")"
-    r"|/[^\s、。]+\.(?:" + _ARTIFACT_EXTENSION_ALTERNATION + r"))"
+    r"(?:[A-Za-z]:\\[^\s、。]+\.(?:" + _ARTIFACT_EXTENSION_ALTERNATION + r")(?![A-Za-z0-9])"
+    r"|/[^\s、。]+\.(?:" + _ARTIFACT_EXTENSION_ALTERNATION + r")(?![A-Za-z0-9]))"
 )
 
 # v0.2 design doc 2-2 (improvement B): window radius (characters) scanned

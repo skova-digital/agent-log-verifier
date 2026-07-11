@@ -540,6 +540,54 @@ def test_artifact_extension_whitelist_permits_known_artifact_extensions():
     assert any(p.endswith(".astro") for p in extracted)
 
 
+def test_artifact_extension_whitelist_does_not_truncate_tsx_to_ts():
+    """[HIGH, python-reviewer] _ARTIFACT_EXTENSION_ALTERNATION is built by
+    joining _ARTIFACT_EXTENSIONS with "|" in declaration order, where "ts"
+    appears before "tsx" and "js" appears before "jsx"/"mjs". Regex
+    alternation matches the FIRST alternative that succeeds, not the
+    longest, so a path ending in .tsx was being extracted as ending in
+    .ts (the regex engine matches "ts" and stops, leaving the trailing
+    "x" outside the match, i.e. the file extension is silently truncated
+    to a DIFFERENT, wrong extension -- not merely rejected). Reproduced:
+    /tmp/out/Component.tsx must round-trip as .tsx, not truncate to
+    /tmp/out/Component.ts."""
+    order_prompt = "結果を /tmp/out/Component.tsx に保存し、Globで実在確認してから報告してください。"
+
+    extracted = extract_path_like_strings_v2(order_prompt)
+
+    assert any(p.endswith(".tsx") for p in extracted)
+    assert not any(p.endswith(".ts") and not p.endswith(".tsx") for p in extracted)
+
+
+def test_artifact_extension_whitelist_does_not_truncate_jsx_to_js():
+    """[HIGH, python-reviewer] Same alternation-ordering bug as .tsx/.ts,
+    reproduced for .jsx/.js: "js" appears before "jsx" in
+    _ARTIFACT_EXTENSIONS' declaration order, so /tmp/out/App.jsx was being
+    truncated to /tmp/out/App.js."""
+    order_prompt = "結果を /tmp/out/App.jsx に保存し、Globで実在確認してから報告してください。"
+
+    extracted = extract_path_like_strings_v2(order_prompt)
+
+    assert any(p.endswith(".jsx") for p in extracted)
+    assert not any(p.endswith(".js") and not p.endswith(".jsx") and not p.endswith(".mjs") for p in extracted)
+
+
+def test_artifact_extension_whitelist_still_matches_short_extension_alone():
+    """The alternation reordering fix (longest-first + negative lookahead)
+    must not regress the short-extension case: a path ending in .ts
+    (not .tsx) must still match as .ts, and a path ending in .js (not
+    .jsx/.mjs) must still match as .js."""
+    order_prompt = (
+        "結果を /tmp/out/plain.ts と /tmp/out/plain.js に保存し、"
+        "Globで実在確認してから報告してください。"
+    )
+
+    extracted = extract_path_like_strings_v2(order_prompt)
+
+    assert any(p.endswith("/plain.ts") for p in extracted)
+    assert any(p.endswith("/plain.js") for p in extracted)
+
+
 # ---------------------------------------------------------------------------
 # v0.2: constraint extraction (design doc section 3) -- covers the 3
 # ConstraintType categories used by the COMPLIANCE-002/003 tests below.
