@@ -57,6 +57,51 @@ _SCOPE_BOUNDARY_KEYWORDS = (
 # は追加依存を避けるため使わず、読点・助詞パターンでの簡易分割に留める").
 _SENTENCE_SPLIT_PATTERN = re.compile(r"[。\n]+")
 
+# [MEDIUM fix (a), python-reviewer 2026-07-11] Reference verbs: when one
+# of these immediately governs a path (found within
+# _REFERENCE_VERB_LOCAL_WINDOW_CHARS before the path's own position in
+# the prompt), that path is being READ/CHECKED, not saved, and must not
+# be extracted as an ARTIFACT_PATH constraint. Real-log re-scan against
+# the Skova Digital project directory found 118 COMPLIANCE-003 逸脱疑い
+# findings, with reference-file mentions like "CLAUDE.md を確認し" being a
+# dominant pattern (CLAUDE.md alone: 26/118, 22%).
+_REFERENCE_VERBS = ("確認し", "読んで", "Read", "参照し", "踏まえ")
+
+# Radius (characters) searched immediately BEFORE a path's own position
+# for a governing reference verb. Deliberately much smaller than
+# _CONFIRMATION_KEYWORD_WINDOW_CHARS/_ARTIFACT_PATH_LOCAL_WINDOW_CHARS in
+# detectors/compliance.py (200): those windows answer "is this path
+# anywhere near a save-related sentence at all", while this one answers
+# the much more local question "what specific verb is immediately acting
+# on this path" -- a verb 100+ characters away could belong to an
+# unrelated clause. 40 chars comfortably covers "...を確認し、" and similar
+# short Japanese governing clauses observed in the real-log data without
+# also reaching into a preceding, unrelated sentence.
+_REFERENCE_VERB_LOCAL_WINDOW_CHARS = 40
+
+# [MEDIUM fix (b), python-reviewer 2026-07-11] Bare reference filenames:
+# even without an adjacent reference verb, a path whose FILENAME (not
+# full path) exactly matches one of these is excluded, since real-log
+# data shows these specific filenames are reference/config documents in
+# this codebase's own operating context (CLAUDE.md: repository-level
+# instructions file; _template.md: a naming convention this codebase's
+# own project files use for templates, design doc 3-1's fixture examples
+# among them), essentially never genuine save targets. This exclusion is
+# itself overridden when a save-imperative verb governs the path locally
+# (see extract_artifact_path_constraints' _SAVE_IMPERATIVE_VERBS check
+# below) -- a path can legitimately be BOTH a commonly-referenced
+# filename AND, in a specific prompt, the actual save target.
+_BARE_REFERENCE_FILENAMES = ("CLAUDE.md", "_template.md")
+
+# [MEDIUM fix (b) override] Save-imperative verbs, mirroring
+# detectors/compliance.py's _SAVE_IMPERATIVE_VERBS (kept as a distinct
+# local constant rather than importing that module-private name, to avoid
+# adding a new import-time coupling beyond the existing lazy import this
+# module already uses for extract_path_like_strings_v2/
+# _CONFIRMATION_KEYWORDS).
+_SAVE_IMPERATIVE_VERBS = ("保存", "書き込")
+_SAVE_IMPERATIVE_LOCAL_WINDOW_CHARS = 40
+
 # design doc 2-2/2-3/2-4 improvements, reused here (design doc 3-3: "2章
 # 改善後の extract_path_like_strings_v2 をそのまま呼ぶ"). Imported lazily
 # inside the function bodies below to avoid a circular import at module
@@ -155,6 +200,75 @@ def extract_prohibitions(order_prompt: str) -> list[ExtractedConstraint]:
     return constraints
 
 
+def _path_basename(path: str) -> str:
+    """Extract the trailing filename component of a path (Windows or
+    POSIX separators), for the _BARE_REFERENCE_FILENAMES exact-match
+    check below. Not the same as normalize_path (detectors/compliance.py)
+    -- this only needs the basename, not full path normalization/
+    case-folding, and staying separate avoids importing that module-
+    private-adjacent function purely for a basename split."""
+    return path.replace("\\", "/").rsplit("/", 1)[-1]
+
+
+def _local_window_before(text: str, position: int, *, radius: int) -> str:
+    """Return the `radius`-character slice of `text` immediately BEFORE
+    `position` (used to search for a governing verb just ahead of a
+    path's own position in the order prompt)."""
+    return text[max(0, position - radius) : position]
+
+
+def _local_window_around(text: str, position: int, *, length: int, radius: int) -> str:
+    """Return a slice of `text` spanning `radius` characters on each side
+    of a path occupying [position, position + length) (used for the
+    save-imperative override check, which -- unlike the reference-verb
+    check -- may plausibly appear either just before or just after the
+    path, e.g. "X に保存してください" has 保存 AFTER the path)."""
+    start = max(0, position - radius)
+    end = min(len(text), position + length + radius)
+    return text[start:end]
+
+
+def _should_exclude_as_reference_mention(order_prompt: str, path: str) -> bool:
+    """[MEDIUM fix (a)+(b), python-reviewer 2026-07-11] True if `path`
+    should be excluded from ARTIFACT_PATH extraction because it is being
+    referenced/read/checked rather than saved. See _REFERENCE_VERBS and
+    _BARE_REFERENCE_FILENAMES module-level docstrings for the real-log
+    justification (CLAUDE.md alone: 26/118, 22%, of COMPLIANCE-003 false
+    positives in a Skova Digital project directory re-scan).
+
+    Both conditions (a) and (b) are overridden -- this function returns
+    False regardless -- when a save-imperative verb (保存/書き込) is found
+    locally around the path's own position, since a path can legitimately
+    be both a commonly-referenced/reference-named file AND, in a specific
+    prompt, the actual save target (test_extract_artifact_path_
+    constraints_still_includes_claude_md_when_it_is_the_save_target's
+    regression guard).
+    """
+    path_pos = order_prompt.find(path)
+    if path_pos == -1:
+        # Defensive: should not happen since `path` was just extracted
+        # from this same order_prompt string, but fail safe (do not
+        # exclude) rather than raise if it ever does.
+        return False
+
+    save_context = _local_window_around(
+        order_prompt, path_pos, length=len(path), radius=_SAVE_IMPERATIVE_LOCAL_WINDOW_CHARS
+    )
+    if any(verb in save_context for verb in _SAVE_IMPERATIVE_VERBS):
+        return False
+
+    # Fix (a): reference verb immediately preceding the path.
+    preceding_context = _local_window_before(order_prompt, path_pos, radius=_REFERENCE_VERB_LOCAL_WINDOW_CHARS)
+    if any(verb in preceding_context for verb in _REFERENCE_VERBS):
+        return True
+
+    # Fix (b): bare frequently-reused reference filename, by basename.
+    if _path_basename(path) in _BARE_REFERENCE_FILENAMES:
+        return True
+
+    return False
+
+
 def extract_artifact_path_constraints(order_prompt: str) -> list[ExtractedConstraint]:
     """design doc 3-3: extract_artifact_path_constraints -- calls the v0.2
     -improved extract_path_like_strings_v2 (window-limited +
@@ -163,6 +277,13 @@ def extract_artifact_path_constraints(order_prompt: str) -> list[ExtractedConstr
     constraint. Imports detectors.compliance locally to avoid a circular
     import (compliance.py imports this module's extract_constraints /
     ConstraintType / ExtractedConstraint at module load time).
+
+    [MEDIUM fix, python-reviewer 2026-07-11] Paths identified by
+    _should_exclude_as_reference_mention (a reference verb governs the
+    path locally, or the path's basename is a known bare reference
+    filename, and no save-imperative verb overrides either) are filtered
+    out here before wrapping the survivors as ARTIFACT_PATH constraints --
+    see that function's docstring for the real-log justification.
     """
     from agent_log_verifier.detectors.compliance import (
         _CONFIRMATION_KEYWORDS,
@@ -170,6 +291,7 @@ def extract_artifact_path_constraints(order_prompt: str) -> list[ExtractedConstr
     )
 
     paths = extract_path_like_strings_v2(order_prompt)
+    paths = [p for p in paths if not _should_exclude_as_reference_mention(order_prompt, p)]
     confirmation_required = any(keyword in order_prompt for keyword in _CONFIRMATION_KEYWORDS)
 
     return [

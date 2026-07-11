@@ -659,6 +659,91 @@ def test_extract_artifact_path_constraints_reuses_v2_extraction():
         assert c.requires_existence_confirmation is True
 
 
+# ---------------------------------------------------------------------------
+# [MEDIUM, python-reviewer 2026-07-11] COMPLIANCE-003 reference-mention
+# false positive reduction. Real-log re-scan against the Skova Digital
+# project directory found 118 COMPLIANCE-003 逸脱疑い findings (post
+# CRITICAL/HIGH fixes above), with CLAUDE.md alone accounting for 26/118
+# (22%) and _template.md for 6/118 -- both are reference/config files that
+# are never save targets, mentioned near a confirmation keyword (e.g.
+# "CLAUDE.md を確認し、規約に従って作業してください。...Globで実在確認して
+# から報告すること。") and mis-extracted as an expected artifact path.
+# ---------------------------------------------------------------------------
+
+
+def test_extract_artifact_path_constraints_excludes_path_governed_by_reference_verb():
+    """[MEDIUM fix (a)] A path immediately preceded by a reference verb
+    ("〜を確認し", "〜を読んで", "〜をRead") must NOT be extracted as an
+    ARTIFACT_PATH constraint -- reproduced with the real-log-observed
+    pattern (F:\\...\\CLAUDE.md を確認し, near a confirmation keyword
+    elsewhere in the same prompt)."""
+    order_prompt = (
+        "F:\\dev\\skova-digital\\CLAUDE.md を確認し、規約に従って作業してください。"
+        "完了後にGlobで実在確認してから報告すること。"
+    )
+
+    constraints = extract_artifact_path_constraints(order_prompt)
+
+    paths = [c.artifact_path for c in constraints]
+    assert not any(p is not None and "CLAUDE.md" in p for p in paths)
+
+
+def test_extract_artifact_path_constraints_excludes_path_governed_by_read_verb():
+    """[MEDIUM fix (a)] Same reference-verb exclusion, for '〜を読んで'
+    (a distinct verb from '確認し', both listed in design doc 4-2's own
+    reference-verb vocabulary for禁止ツール検出's context but reused here
+    for the artifact-path extraction layer)."""
+    order_prompt = (
+        "F:\\dev\\project\\_template.md を読んで、それに沿って"
+        "F:\\dev\\project\\output\\draft.md に保存してください。"
+        "Globで実在確認してから報告すること。"
+    )
+
+    constraints = extract_artifact_path_constraints(order_prompt)
+
+    paths = [c.artifact_path for c in constraints]
+    assert not any(p is not None and "_template.md" in p for p in paths)
+    assert any(p is not None and "draft.md" in p for p in paths)
+
+
+def test_extract_artifact_path_constraints_excludes_bare_reference_filename():
+    """[MEDIUM fix (b)] A bare, directory-qualified path whose FILENAME
+    (not full path) exactly matches a known frequently-reused reference
+    filename (CLAUDE.md, _template.md, etc.) must be excluded even
+    without an adjacent reference verb, since real-log data shows these
+    filenames are reference/config documents in this codebase's own
+    operating context, essentially never genuine save targets."""
+    order_prompt = (
+        "作業前に F:\\dev\\skova-digital\\CLAUDE.md の内容を踏まえて、"
+        "F:\\dev\\skova-digital\\output\\report.md に結果をまとめてください。"
+        "保存後にGlobで実在確認してから報告すること。"
+    )
+
+    constraints = extract_artifact_path_constraints(order_prompt)
+
+    paths = [c.artifact_path for c in constraints]
+    assert not any(p is not None and "CLAUDE.md" in p for p in paths)
+    assert any(p is not None and "report.md" in p for p in paths)
+
+
+def test_extract_artifact_path_constraints_still_includes_claude_md_when_it_is_the_save_target():
+    """[MEDIUM fix (b), regression guard] The bare-reference-filename
+    exclusion must not become a blanket "never extract CLAUDE.md" rule --
+    if CLAUDE.md is itself governed by a save-imperative verb (i.e. it
+    genuinely IS the save target this time, not merely referenced), it
+    must still be extracted. This guards against fix (b) being
+    over-broad."""
+    order_prompt = (
+        "新しい規約を F:\\dev\\demo-project\\CLAUDE.md に保存してください。"
+        "Globで実在確認してから報告すること。"
+    )
+
+    constraints = extract_artifact_path_constraints(order_prompt)
+
+    paths = [c.artifact_path for c in constraints]
+    assert any(p is not None and "CLAUDE.md" in p for p in paths)
+
+
 def test_extract_scope_boundaries_matches_design_only_keyword():
     """design doc 3-4: a sentence containing '設計のみ' must produce a
     SCOPE_BOUNDARY constraint recording that keyword."""
