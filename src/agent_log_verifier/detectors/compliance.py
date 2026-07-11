@@ -57,31 +57,37 @@ _ARTIFACT_EXTENSIONS = (
 )  # fmt: skip
 
 # Path-like string extraction: an absolute path (Windows drive-letter form
-# or POSIX form) ending in a file extension. Design doc 4-1 step 2 example:
+# or POSIX form) ending in a whitelisted file extension
+# (_ARTIFACT_EXTENSIONS). Design doc 4-1 step 2 example:
 # F:\dev\skova-digital\.company\engineering\projects\....md
 #
-# UNC paths (\\server\share\...) are explicitly out of scope for v0.1
-# (python-reviewer MEDIUM finding): this pattern only recognizes a
+# UNC paths (\\server\share\...) are explicitly out of scope (python-
+# reviewer MEDIUM finding, v0.1): this pattern only recognizes a
 # drive-letter prefix (X:\) or a POSIX-style leading slash, not a
 # leading `\\`. An order prompt referencing a UNC path would simply not
 # match here and would fall into the "no paths extracted" branch of
-# detect_illusory_save (judgement="判定不能"), which is an acceptable v0.1
+# detect_illusory_save (judgement="判定不能"), which is an acceptable
 # outcome rather than a silent false match. Adding UNC support (matching
 # `\\\\[^\s、。]+\.[A-Za-z0-9]+` and threading it through normalize_path)
 # is deferred until real order prompts are found to reference UNC paths.
 #
-# v0.1 kept for backward compatibility / regression testing (v0.2 design
-# doc 6-3: existing tests using fixtures 1/2 must keep passing unchanged);
-# extract_path_like_strings_v2 (below) is the v0.2-improved extractor
-# actually used by detect_illusory_save and the extraction layer.
-_PATH_LIKE_PATTERN = re.compile(
-    r"(?:[A-Za-z]:\\[^\s、。]+\.[A-Za-z0-9]+|/[^\s、。]+\.[A-Za-z0-9]+)"
-)
-
-# v0.2 design doc 2-4: same shape as _PATH_LIKE_PATTERN, but the extension
-# group is restricted to _ARTIFACT_EXTENSIONS instead of any [A-Za-z0-9]+
-# run, eliminating the non-path noise documented in design doc 1-5 (.com/
-# .exe/.dev/.company/.write/.claude/.test etc. false matches).
+# [LOW fix, python-reviewer / code-reviewer 2026-07-11] The original
+# v0.1 unbounded-extension pattern (`_PATH_LIKE_PATTERN`, matching ANY
+# [A-Za-z0-9]+ run as the extension) and its wrapper function
+# `extract_path_like_strings` have been removed. Both were dead code:
+# a repo-wide grep confirmed zero callers outside their own definitions
+# (detect_illusory_save and extract_artifact_path_constraints both call
+# extract_path_like_strings_v2, below, not the v1 function) and the
+# existing test suite (fixtures 1/2's tests) exercises detect_illusory_
+# save end-to-end, which never called the v1 function either -- so there
+# was no genuine v0.1-compatibility behavior actually being protected by
+# keeping it. Untested, uncalled code was judged a code-quality liability
+# rather than a regression-test candidate worth adding tests for.
+#
+# v0.2 design doc 2-4: the extension group below is restricted to
+# _ARTIFACT_EXTENSIONS instead of any [A-Za-z0-9]+ run, eliminating the
+# non-path noise documented in design doc 1-5 (.com/.exe/.dev/.company/
+# .write/.claude/.test etc. false matches).
 #
 # [HIGH fix, python-reviewer 2026-07-11] Regex alternation matches the
 # FIRST alternative that succeeds textually, not the longest one. With
@@ -190,7 +196,7 @@ def normalize_path(path: str) -> str:
 
     Note on UNC paths (\\\\server\\share\\...): explicitly out of scope
     for v0.1. Order prompts referencing UNC-style network paths are not
-    handled by this normalizer or by _PATH_LIKE_PATTERN's extraction
+    handled by this normalizer or by _PATH_LIKE_PATTERN_V2's extraction
     regex (below); a UNC path would currently either fail to be
     extracted as path-like at all, or (if it slipped through some other
     matcher) be treated as a bare leading-`\\` string not covered by any
@@ -246,15 +252,6 @@ def path_matches(tool_input: dict[str, Any], normalized_expected: str) -> bool:
         return combined == normalized_expected or normalized_expected in combined or combined in normalized_expected
 
     return False
-
-
-def extract_path_like_strings(order_prompt: str) -> list[str]:
-    """Design doc 4-1 step 2 (v0.1, unbounded extraction): extract
-    path-like strings (absolute paths with a file extension) from the
-    order prompt. Kept unchanged for v0.1 regression tests (v0.2 design
-    doc 6-3); detect_illusory_save itself now uses
-    extract_path_like_strings_v2 (below)."""
-    return _PATH_LIKE_PATTERN.findall(order_prompt)
 
 
 def strip_reference_sections(order_prompt: str) -> str:
@@ -378,8 +375,7 @@ def extract_path_like_strings_v2(order_prompt: str) -> list[str]:
     (2) scan only within +/-_CONFIRMATION_KEYWORD_WINDOW_CHARS of each
     confirmation-keyword occurrence, with overlapping windows merged
     (improvement B); (3) match only extension-whitelisted path shapes
-    (improvement D, via _PATH_LIKE_PATTERN_V2 instead of
-    _PATH_LIKE_PATTERN).
+    (improvement D, via _PATH_LIKE_PATTERN_V2).
     """
     stripped = strip_reference_sections(order_prompt)
 
