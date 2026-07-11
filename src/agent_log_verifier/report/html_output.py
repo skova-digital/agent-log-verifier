@@ -156,6 +156,7 @@ class _LivenessRow:
     judgement: str  # detector's original 4-value CompletionStatus, unmodified
     message: str
     detail: str  # explanation tail only -- the 詳細 column (see _parse_liveness_finding)
+    task_summary: str | None  # human task label (Finding extra field; see liveness._summarize_task)
     elapsed_minutes: int | None  # None when judgement carries no elapsed-time figure (see module docstring)
 
     @property
@@ -208,12 +209,15 @@ def _parse_liveness_finding(finding: Finding) -> _LivenessRow:
     detail = finding.message[match.end() :] if match else finding.message
     detail = _DETAIL_ELAPSED_PREFIX_RE.sub("", detail, count=1).strip()
 
+    task_summary = getattr(finding, "task_summary", None)
+
     return _LivenessRow(
         agent_label=agent_label,
         agent_type=agent_type,
         judgement=finding.judgement or "unknown",
         message=finding.message,
         detail=detail or finding.message,
+        task_summary=task_summary if isinstance(task_summary, str) and task_summary else None,
         elapsed_minutes=elapsed_minutes,
     )
 
@@ -312,14 +316,26 @@ def _render_liveness_rows(rows: list[_LivenessRow]) -> str:
         page_hidden = "1" if i >= _DEFAULT_VISIBLE_ROWS else "0"
         # GitHub-Actions-style running indicator: a spinner IS the state.
         spinner = '<span class="spinner"></span>' if bucket == "running" else ""
+        # Task label as the row's primary identity, agent id demoted to a
+        # small mono sub-line ("このAgent IDだけじゃ、こっちはわからない"
+        # -- the operator recognizes work by what was ordered, not by
+        # hash). Rows without any recoverable label fall back to showing
+        # the agent id as the main line, unchanged from before.
+        if row.task_summary:
+            task_cell = (
+                f'<span class="task-label">{_esc(row.task_summary)}</span>'
+                f'<span class="agent-sub">{_esc(row.agent_label)}</span>'
+            )
+        else:
+            task_cell = f'<span class="agent-sub agent-sub-only">{_esc(row.agent_label)}</span>'
         out.append(
             f'<tr class="liveness-row" data-bucket="{_esc(bucket)}" '
             f'data-default-visible="{default_visible_flag}" data-page-hidden="{page_hidden}" '
             f'data-row-index="{i}">'
-            f"<td>{_esc(row.agent_label)}</td>"
+            f"<td>{task_cell}</td>"
             f"<td>{_esc(row.agent_type)}</td>"
             f'<td><span class="badge badge-{css_class}" title="{_esc(guide)}">{spinner}{_esc(label)}</span></td>'
-            f"<td>{_esc(_elapsed_label(row))}</td>"
+            f'<td class="elapsed-cell">{_esc(_elapsed_label(row))}</td>'
             f"{_msg_cell(row.detail)}"
             f"</tr>"
         )
@@ -588,10 +604,31 @@ td.msg { color: var(--muted); max-width: 1px; width: 45%; }
 @keyframes alv-spin { to { transform: rotate(360deg); } }
 /* Monitoring-UI convention: IDs in monospace, all figures tabular so
    columns of timestamps/counts align vertically while live-updating. */
-table.rec td:first-child {
+.task-label {
+  display: block;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.35;
+}
+.agent-sub {
+  display: block;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.72rem;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.agent-sub-only {
+  font-size: 0.82rem;
+  margin-top: 0;
+}
+/* Compliance table keeps its mono first column (rule_id) -- the shared
+   td:first-child mono rule was retired when the liveness first column
+   became the human task label. */
+#compliance-body td:first-child {
   font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
   font-size: 0.82rem;
 }
+.elapsed-cell { white-space: nowrap; }
 table.rec td { font-variant-numeric: tabular-nums; }
 .hero-card .v { font-variant-numeric: tabular-nums; }
 footer.site {
@@ -890,7 +927,7 @@ def _build_sections(
       <div class="table-wrap">
         <table class="rec" aria-label="死活一覧">
           <thead>
-            <tr><th>Agent ID</th><th>Agent Type</th><th>状態</th><th>最終更新</th><th>詳細</th></tr>
+            <tr><th>作業内容</th><th>Agent Type</th><th>状態</th><th>最終更新</th><th>詳細</th></tr>
           </thead>
           <tbody id="liveness-body" data-page-limit="{_DEFAULT_VISIBLE_ROWS}">
             {_render_liveness_rows(liveness_rows)}

@@ -334,6 +334,55 @@ def test_build_liveness_finding_message_names_the_auto_verification_evidence():
     assert "完了通知の受領をログで自動確認" in finding.message
 
 
+def test_build_liveness_finding_carries_task_summary_from_meta_description():
+    """The dashboard's first column is WHAT the agent was asked to do
+    (「このAgent IDだけじゃ、こっちはわからない」): the .meta.json
+    description must ride on the Finding as the task_summary extra
+    field."""
+    events, warnings = parse_jsonl(FIXTURES_DIR / "subagents" / "stopped_agent.jsonl")
+    assert warnings == []
+
+    meta = SubagentMeta(
+        agentType="research", toolUseId="toolu_dummy_001", description="架空データの需要調査"
+    )
+    now = events[-1].timestamp + timedelta(minutes=20)
+
+    finding = build_liveness_finding(
+        agent_label="agent-labeled",
+        subagent_events=events,
+        parent_events=[],
+        subagent_meta=meta,
+        now=now,
+    )
+
+    assert getattr(finding, "task_summary", None) == "架空データの需要調査"
+
+
+def test_build_liveness_finding_task_summary_falls_back_to_first_prompt_line():
+    """Discoveries without a meta description (e.g. workflow remnants)
+    fall back to the first line of the agent's own order prompt,
+    truncated to a display-safe length."""
+    events, warnings = parse_jsonl(FIXTURES_DIR / "subagents" / "stopped_agent.jsonl")
+    assert warnings == []
+    # Fixture's first user event content: 架空データの集計処理を行ってください。
+
+    meta = SubagentMeta(agentType="workflow-subagent")  # no description, no toolUseId
+    now = events[-1].timestamp + timedelta(minutes=20)
+
+    finding = build_liveness_finding(
+        agent_label="agent-fallback",
+        subagent_events=events,
+        parent_events=[],
+        subagent_meta=meta,
+        now=now,
+    )
+
+    summary = getattr(finding, "task_summary", None)
+    assert summary is not None
+    assert summary.startswith("架空データの集計処理")
+    assert len(summary) <= 60
+
+
 def test_infer_completion_mid_flight_shape_stays_stopped_suspected():
     """The shape correction must NOT fire for a transcript that died
     awaiting a tool result (last assistant event still carries tool_use):

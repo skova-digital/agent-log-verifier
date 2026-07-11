@@ -209,6 +209,38 @@ _EVIDENCE_LABEL: dict[CompletionEvidence, str] = {
     "final_response_shape": "最終報告で正常終了（ログの形を自動確認）",
 }
 
+_TASK_SUMMARY_MAX_CHARS = 60
+
+
+def _summarize_task(
+    subagent_meta: SubagentMeta, subagent_events: list[NormalizedEvent]
+) -> str | None:
+    """A raw agent id means nothing to the operator (「このAgent IDだけ
+    じゃ、こっちはわからない」) -- what they need is WHAT the agent was
+    asked to do. Primary source: .meta.json's `description`, the short
+    human-written label the spawning Task call carried (present on
+    257/257 meta files in real logs). Fallback for description-less
+    discoveries (e.g. workflow remnants): the first line of the agent's
+    own order prompt, truncated. Returns None only when neither exists.
+    """
+    if subagent_meta.description:
+        return subagent_meta.description
+
+    first_prompt = next(
+        (
+            event.raw_user_content
+            for event in subagent_events
+            if event.type == LogEventType.USER and event.raw_user_content
+        ),
+        None,
+    )
+    if not first_prompt:
+        return None
+    first_line = first_prompt.strip().splitlines()[0].strip()
+    if len(first_line) > _TASK_SUMMARY_MAX_CHARS:
+        return first_line[: _TASK_SUMMARY_MAX_CHARS - 1] + "…"
+    return first_line or None
+
 
 def build_liveness_finding(
     *,
@@ -262,13 +294,19 @@ def build_liveness_finding(
     else:  # running
         message = f"{marker} {agent_label} ({subagent_meta.agent_type}){elapsed_note}  実行中"
 
-    return Finding(
+    # task_summary rides along as an extra field via model_copy (Finding
+    # allows extras; same mechanism as cli.py's reference_timestamp
+    # tagging, and the only way mypy accepts one): the dashboard shows it
+    # as the row's primary label, because a bare agent id answers "which
+    # one?" but never "doing what?".
+    finding = Finding(
         rule_id="LIVENESS-001",
         severity=_SEVERITY_BY_STATUS[status],
         message=message,
         evidence_event_uuids=[last_event.uuid] if last_event is not None else [],
         judgement=status,
     )
+    return finding.model_copy(update={"task_summary": _summarize_task(subagent_meta, subagent_events)})
 
 
 class LivenessDetector(Detector):

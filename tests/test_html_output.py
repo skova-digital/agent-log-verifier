@@ -100,6 +100,37 @@ def test_render_html_finding_counts_match_input_data():
     assert rendered.count('class="liveness-row"') == 2
 
 
+def test_render_html_shows_task_summary_as_primary_label_with_agent_id_demoted():
+    """A liveness Finding carrying the task_summary extra field renders
+    the human task label as the row's main line and the agent id as the
+    small sub-line; a Finding without one keeps the agent id as the
+    only line (fallback)."""
+    with_summary = _liveness_finding(
+        agent_label="agent-x1",
+        agent_type="research",
+        judgement="completed",
+        message="COMPLETED agent-x1 (research)  最終更新: 30分前  完了通知の受領をログで自動確認",
+    ).model_copy(update={"task_summary": "架空市場の需要調査"})
+    without_summary = _liveness_finding(
+        agent_label="agent-x2",
+        agent_type="research",
+        judgement="completed",
+        message="COMPLETED agent-x2 (research)  最終更新: 40分前  完了通知の受領をログで自動確認",
+    )
+
+    rendered = render_html(
+        scan_target="demo/",
+        sessions={"main": 1, "subagents": 2},
+        findings={"compliance": [], "liveness": [with_summary, without_summary]},
+        generated_at=_NOW,
+    )
+
+    assert '<span class="task-label">架空市場の需要調査</span>' in rendered
+    assert '<span class="agent-sub">agent-x1</span>' in rendered
+    assert '<span class="agent-sub agent-sub-only">agent-x2</span>' in rendered
+    assert "<th>作業内容</th>" in rendered
+
+
 def test_render_html_hero_metrics_reflect_running_and_new_deviation_counts():
     """Hero block's 3 headline numbers -- "走行中 N体" / "直近1時間の新規
     逸脱疑い N件" / "最終スキャン N秒前" -- must reflect the actual input
