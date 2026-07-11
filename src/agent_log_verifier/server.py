@@ -178,6 +178,15 @@ def _make_handler(state: _ScanState) -> type[BaseHTTPRequestHandler]:
                 self._send_text(status=200, content_type="application/json", body=payload)
                 return
 
+            if self.path == "/favicon.ico":
+                # Browsers request this unprompted; without a route it 404s
+                # into the console on every load, which reads as "something
+                # is broken" on a monitoring page whose whole job is to say
+                # whether something is broken.
+                self.send_response(204)
+                self.end_headers()
+                return
+
             self._send_text(
                 status=404,
                 content_type="application/json",

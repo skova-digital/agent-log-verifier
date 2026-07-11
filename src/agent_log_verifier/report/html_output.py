@@ -291,6 +291,16 @@ def _elapsed_label(row: _LivenessRow) -> str:
     return f"{minutes // (24 * 60)}日前"
 
 
+def _resizable_th(label: str, col_index: int) -> str:
+    """A header cell with a drag handle on its right edge (all columns
+    but each table's last, which absorbs leftover width)."""
+    return (
+        f"<th>{label}"
+        f'<span class="col-resizer" data-col="{col_index}" '
+        f'title="ドラッグで列幅変更 / ダブルクリックでリセット"></span></th>'
+    )
+
+
 def _msg_cell(message: str) -> str:
     """A message cell rendered as a single-line, ellipsis-truncated span
     (via CSS) that expands to full text on click (via the .msg-cell.
@@ -323,7 +333,7 @@ def _render_liveness_rows(rows: list[_LivenessRow]) -> str:
         # the agent id as the main line, unchanged from before.
         if row.task_summary:
             task_cell = (
-                f'<span class="task-label">{_esc(row.task_summary)}</span>'
+                f'<span class="task-label" title="{_esc(row.task_summary)}">{_esc(row.task_summary)}</span>'
                 f'<span class="agent-sub">{_esc(row.agent_label)}</span>'
             )
         else:
@@ -552,12 +562,46 @@ table.rec {
   width: 100%;
   border-collapse: collapse;
   font-size: 0.85rem;
+  /* Fixed layout: column widths come from the colgroup (and the
+     operator's drag-resizing), not from content -- long task labels /
+     messages clip to one line instead of wrapping and re-flowing the
+     whole table (「作業内容とか長くて改行されてる」). */
+  table-layout: fixed;
 }
 table.rec th, table.rec td {
   border-bottom: 1px solid var(--border);
   padding: 0.5rem 0.6rem;
   text-align: left;
   vertical-align: top;
+  overflow: hidden;
+}
+table.rec th {
+  position: relative;  /* anchors .col-resizer */
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.col-resizer {
+  position: absolute;
+  top: 0;
+  /* Fully inside the th: an overhanging handle gets painted over (and
+     hit-test-stolen) by the NEXT th, which halves its clickable area
+     -- verified via elementFromPoint during Playwright testing. */
+  right: 0;
+  width: 8px;
+  height: 100%;
+  cursor: col-resize;
+  user-select: none;
+  z-index: 2;
+}
+.col-resizer:hover, .col-resizer.dragging {
+  border-right: 3px solid var(--info);
+}
+.page-size-label {
+  color: var(--muted);
+  font-size: 0.85rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
 }
 table.rec thead th {
   background: #eef1f5;
@@ -609,6 +653,12 @@ td.msg { color: var(--muted); max-width: 1px; width: 45%; }
   font-weight: 600;
   color: var(--text);
   line-height: 1.35;
+  /* One line, ellipsis-clipped: row heights stay uniform however long
+     the order label is. Full text lives in the title tooltip, and the
+     operator can drag the column wider to read it in place. */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .agent-sub {
   display: block;
@@ -616,6 +666,9 @@ td.msg { color: var(--muted); max-width: 1px; width: 45%; }
   font-size: 0.72rem;
   color: var(--muted);
   margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .agent-sub-only {
   font-size: 0.82rem;
@@ -657,6 +710,89 @@ _MESSAGE_EXPAND_JS = """
 })();
 """
 
+_TABLE_UX_JS = """
+(function () {
+  // Column drag-resize + rows-per-page select, both via delegation on
+  // `document` (same once-only pattern as the message-expand handler:
+  // fragment swaps replace the tables and selects wholesale, but a
+  // delegated listener neither dies with them nor stacks duplicates).
+  // Widths and page size persist to localStorage; the restore side
+  // lives in _JS/runDashboardJs so it re-applies after every swap.
+  function saveWidths(table) {
+    var key = table.getAttribute('data-colwidths-key');
+    if (!key) { return; }
+    var cols = Array.prototype.map.call(
+      table.querySelectorAll('colgroup col'),
+      function (c) { return c.style.width || ''; }
+    );
+    try {
+      localStorage.setItem(key, JSON.stringify({ cols: cols, table: table.style.width || '' }));
+    } catch (e) {}
+  }
+
+  document.addEventListener('mousedown', function (ev) {
+    var handle = ev.target.closest('.col-resizer');
+    if (!handle) { return; }
+    ev.preventDefault();
+    var table = handle.closest('table');
+    var cols = table.querySelectorAll('colgroup col');
+    var ths = table.querySelectorAll('thead th');
+    // Remember the server-default widths once, so double-click reset can
+    // restore them; then freeze every column at its current rendered px
+    // so only the dragged one moves.
+    Array.prototype.forEach.call(ths, function (h, i) {
+      var c = cols[i];
+      if (!c) { return; }
+      if (!c.dataset.alvDefault) { c.dataset.alvDefault = c.style.width || ''; }
+      c.style.width = h.offsetWidth + 'px';
+    });
+    table.style.width = table.offsetWidth + 'px';
+    var idx = parseInt(handle.getAttribute('data-col'), 10);
+    var startX = ev.clientX;
+    var startW = ths[idx].offsetWidth;
+    var startTableW = table.offsetWidth;
+    handle.classList.add('dragging');
+    function onMove(e) {
+      var w = Math.max(60, startW + (e.clientX - startX));
+      cols[idx].style.width = w + 'px';
+      // Grow/shrink the table with the column: neighbours keep their
+      // width and the wrapper scrolls horizontally when it overflows.
+      table.style.width = (startTableW + (w - startW)) + 'px';
+    }
+    function onUp() {
+      document.removeEventListener('mousemove', onMove);
+      document.removeEventListener('mouseup', onUp);
+      handle.classList.remove('dragging');
+      saveWidths(table);
+    }
+    document.addEventListener('mousemove', onMove);
+    document.addEventListener('mouseup', onUp);
+  });
+
+  document.addEventListener('dblclick', function (ev) {
+    var handle = ev.target.closest('.col-resizer');
+    if (!handle) { return; }
+    var table = handle.closest('table');
+    table.querySelectorAll('colgroup col').forEach(function (c) {
+      if (c.dataset.alvDefault !== undefined) { c.style.width = c.dataset.alvDefault; }
+    });
+    table.style.width = '';
+    var key = table.getAttribute('data-colwidths-key');
+    if (key) { try { localStorage.removeItem(key); } catch (e) {} }
+  });
+
+  document.addEventListener('change', function (ev) {
+    var sel = ev.target.closest('select.page-size-select');
+    if (!sel) { return; }
+    var body = document.getElementById(sel.getAttribute('data-body'));
+    if (!body) { return; }
+    body.setAttribute('data-page-limit', sel.value);
+    try { localStorage.setItem(sel.getAttribute('data-store'), sel.value); } catch (e) {}
+    if (window.__alvApplyVisibility) { window.__alvApplyVisibility(); }
+  });
+})();
+"""
+
 _JS = """
 (function () {
   // --- Tabs ---
@@ -672,6 +808,39 @@ _JS = """
       });
     });
   });
+
+  // --- Persisted table UX state (runs on load AND after every fragment
+  // swap, since the swap hands us pristine server-default tables) ---
+  document.querySelectorAll('table[data-colwidths-key]').forEach(function (table) {
+    var stored = null;
+    try { stored = JSON.parse(localStorage.getItem(table.getAttribute('data-colwidths-key')) || 'null'); } catch (e) {}
+    if (!stored || !stored.cols) { return; }
+    var cols = table.querySelectorAll('colgroup col');
+    stored.cols.forEach(function (w, i) {
+      var c = cols[i];
+      if (!c) { return; }
+      if (!c.dataset.alvDefault) { c.dataset.alvDefault = c.style.width || ''; }
+      if (w) { c.style.width = w; }
+    });
+    if (stored.table) { table.style.width = stored.table; }
+  });
+
+  document.querySelectorAll('select.page-size-select').forEach(function (sel) {
+    var body = document.getElementById(sel.getAttribute('data-body'));
+    if (!body) { return; }
+    // Stored page size seeds the limit once per page load; after swaps
+    // the previous DOM's limit is carried over by restoreUiState (which
+    // may legitimately exceed it via さらに表示), so don't clobber it.
+    if (!window.__alvPageSizeInit) {
+      var storedSize = null;
+      try { storedSize = localStorage.getItem(sel.getAttribute('data-store')); } catch (e) {}
+      if (storedSize) { body.setAttribute('data-page-limit', storedSize); }
+    }
+    var limit = body.getAttribute('data-page-limit') || '20';
+    var hasOption = Array.prototype.some.call(sel.options, function (o) { return o.value === limit; });
+    if (hasOption) { sel.value = limit; }
+  });
+  window.__alvPageSizeInit = true;
 
   // --- Liveness tab: default-visible bucket toggle + pagination ---
   function applyLivenessVisibility() {
@@ -785,6 +954,15 @@ _JS = """
     });
   }
   applyComplianceVisibility();
+
+  // Exposed for _TABLE_UX_JS's document-delegated page-size handler:
+  // its listener outlives fragment swaps, while these two closures are
+  // rebuilt against the fresh DOM on every runDashboardJs() -- the
+  // global always points at the current pair.
+  window.__alvApplyVisibility = function () {
+    applyLivenessVisibility();
+    applyComplianceVisibility();
+  };
 })();
 """
 
@@ -923,11 +1101,28 @@ def _build_sections(
         照合して自動判定しています。AI への問い合わせは行いません。根拠は各行の「詳細」列に表示されます。</p>
       <div class="toolbar">
         <button id="toggle-show-stale" class="btn-ghost" type="button" aria-pressed="false">終了（推定）も表示</button>
+        <label class="page-size-label">表示行数:
+          <select class="page-size-select" data-body="liveness-body" data-store="alv-pagesize-liveness">
+            <option value="20">20</option>
+            <option value="50">50</option>
+            <option value="100">100</option>
+            <option value="100000">全部</option>
+          </select>
+        </label>
       </div>
       <div class="table-wrap">
-        <table class="rec" aria-label="死活一覧">
+        <table class="rec" aria-label="死活一覧" data-colwidths-key="alv-colw-liveness">
+          <colgroup>
+            <col style="width:32%"><col style="width:12%"><col style="width:9%"><col style="width:11%"><col style="width:36%">
+          </colgroup>
           <thead>
-            <tr><th>作業内容</th><th>Agent Type</th><th>状態</th><th>最終更新</th><th>詳細</th></tr>
+            <tr>
+              {_resizable_th("作業内容", 0)}
+              {_resizable_th("Agent Type", 1)}
+              {_resizable_th("状態", 2)}
+              {_resizable_th("最終更新", 3)}
+              <th>詳細</th>
+            </tr>
           </thead>
           <tbody id="liveness-body" data-page-limit="{_DEFAULT_VISIBLE_ROWS}">
             {_render_liveness_rows(liveness_rows)}
@@ -947,6 +1142,14 @@ def _build_sections(
         <button class="btn-ghost" type="button" data-judgement-filter="判定不能" aria-pressed="false">判定不能</button>
         <button class="btn-ghost" type="button" data-judgement-filter="all" aria-pressed="false">全件</button>
         <button id="toggle-show-past" class="btn-ghost" type="button" aria-pressed="false">過去分も表示</button>
+        <label class="page-size-label">表示行数:
+          <select class="page-size-select" data-body="compliance-body" data-store="alv-pagesize-compliance">
+            <option value="20">20</option>
+            <option value="50">50</option>
+            <option value="100">100</option>
+            <option value="100000">全部</option>
+          </select>
+        </label>
         <label for="rule-id-filter" style="margin-left: auto; color: var(--muted); font-size: 0.85rem;">rule_id:</label>
         <select id="rule-id-filter">
           <option value="all">すべて</option>
@@ -954,9 +1157,16 @@ def _build_sections(
         </select>
       </div>
       <div class="table-wrap">
-        <table class="rec" aria-label="Compliance 検出結果">
+        <table class="rec" aria-label="Compliance 検出結果" data-colwidths-key="alv-colw-compliance">
+          <colgroup>
+            <col style="width:16%"><col style="width:12%"><col style="width:72%">
+          </colgroup>
           <thead>
-            <tr><th>rule_id</th><th>judgement</th><th>message</th></tr>
+            <tr>
+              {_resizable_th("rule_id", 0)}
+              {_resizable_th("judgement", 1)}
+              <th>message</th>
+            </tr>
           </thead>
           <tbody id="compliance-body" data-page-limit="{_DEFAULT_VISIBLE_ROWS}">
             {_render_compliance_rows(compliance_rows)}
@@ -1043,6 +1253,7 @@ def render_html(
 <footer class="site">ローカル閲覧専用の静的レポートです。外部通信は行いません。</footer>
 <script type="application/json" id="alv-data">{embedded_json}</script>
 <script>{_MESSAGE_EXPAND_JS}</script>
+<script>{_TABLE_UX_JS}</script>
 <script>{_JS}</script>
 </body>
 </html>
@@ -1274,6 +1485,7 @@ def render_live_shell_html(*, scan_target: str, poll_interval_seconds: float) ->
 <footer class="site">ローカルサーバーからライブ配信中です。外部通信は行いません（localhost バインドのみ）。</footer>
 <script>window.__ALV_POLL_INTERVAL_MS__ = {poll_ms};</script>
 <script>{_MESSAGE_EXPAND_JS}</script>
+<script>{_TABLE_UX_JS}</script>
 <script>
 function runDashboardJs() {{
 {_JS}

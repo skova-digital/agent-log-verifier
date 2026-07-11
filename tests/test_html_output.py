@@ -125,10 +125,32 @@ def test_render_html_shows_task_summary_as_primary_label_with_agent_id_demoted()
         generated_at=_NOW,
     )
 
-    assert '<span class="task-label">架空市場の需要調査</span>' in rendered
+    assert '<span class="task-label" title="架空市場の需要調査">架空市場の需要調査</span>' in rendered
     assert '<span class="agent-sub">agent-x1</span>' in rendered
     assert '<span class="agent-sub agent-sub-only">agent-x2</span>' in rendered
-    assert "<th>作業内容</th>" in rendered
+    assert "<th>作業内容" in rendered
+
+
+def test_render_html_tables_are_user_adjustable():
+    """Both tables must ship the operator-adjustable UX hooks: a
+    colgroup (drag-resizable column widths, persisted via
+    data-colwidths-key), col-resizer handles in the header, and a
+    rows-per-page select (「列とか行はこっちで可変出来る方がいい」)."""
+    rendered = render_html(
+        scan_target="demo/",
+        sessions={"main": 1, "subagents": 0},
+        findings={"compliance": [], "liveness": []},
+        generated_at=_NOW,
+    )
+
+    assert 'data-colwidths-key="alv-colw-liveness"' in rendered
+    assert 'data-colwidths-key="alv-colw-compliance"' in rendered
+    assert rendered.count("<colgroup>") == 2
+    assert 'class="col-resizer"' in rendered
+    assert '<select class="page-size-select" data-body="liveness-body"' in rendered
+    assert '<select class="page-size-select" data-body="compliance-body"' in rendered
+    # Long labels clip to one line instead of re-flowing the table.
+    assert "table-layout: fixed" in rendered
 
 
 def test_render_html_hero_metrics_reflect_running_and_new_deviation_counts():
