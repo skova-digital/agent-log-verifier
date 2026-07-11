@@ -41,3 +41,8 @@ Thumbs.db
 config.toml
 .env
 .env.*
+
+# scripts/gen_demo_logs.py output: regenerated on demand (README
+# quickstart step), never committed. Keeping this out of git means the
+# *.jsonl allowlist rules above never need a demo/-specific exception.
+/demo/
