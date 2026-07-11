@@ -742,6 +742,67 @@ def test_prohibited_tool_usage_flags_deviation():
     assert any(f.judgement == "逸脱疑い" for f in compliance_002)
 
 
+def test_prohibited_tool_usage_evidence_uses_normalized_event_uuid_not_tool_use_id():
+    """[MEDIUM, python-reviewer] evidence_event_uuids must contain
+    NormalizedEvent.uuid values (the event-line identifier every log line
+    actually has, per design doc 3-1's Finding docstring: "根拠となる
+    NormalizedEvent.uuid のリスト（ログ行を遡れるようにする）"), not
+    ToolUse.id values (a distinct "toolu_..." namespace used only for
+    tool_use/tool_result correlation, per design doc 2-2's ToolUse.id
+    docstring). The previous implementation collected `tu.id` (ToolUse.id)
+    directly, which cannot be used to trace back to a JSONL log line at
+    all -- a human or downstream tool looking up evidence_event_uuids[0]
+    against the transcript's `uuid` field would find nothing. This test
+    constructs an event whose NormalizedEvent.uuid ("p2") is deliberately
+    different from its tool_use's ToolUse.id ("tp1") to distinguish the
+    two."""
+    order_prompt = "以下を精査してください。実装しないこと。"
+    raw_events = [
+        {
+            "type": "user",
+            "uuid": "p1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "sessionId": "s-evidence",
+            "message": {"role": "user", "content": order_prompt},
+        },
+        {
+            "type": "assistant",
+            "uuid": "p2",
+            "timestamp": "2026-01-01T00:00:05Z",
+            "sessionId": "s-evidence",
+            "message": {
+                "model": "claude-sonnet",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "tp1",
+                        "name": "Write",
+                        "input": {"file_path": "/tmp/x/y.py", "content": "# should not exist"},
+                    }
+                ],
+            },
+        },
+    ]
+
+    from agent_log_verifier.parser.claude_code import parse_line
+
+    events = []
+    for i, raw in enumerate(raw_events, start=1):
+        event, warning = parse_line(raw, line_number=i)
+        assert warning is None
+        events.append(event)
+
+    detector = ComplianceDetector()
+    findings = detector.run(events, order_prompt=order_prompt)
+
+    compliance_002_bad = [f for f in findings if f.rule_id == "COMPLIANCE-002" and f.judgement == "逸脱疑い"]
+    assert len(compliance_002_bad) >= 1
+    finding = compliance_002_bad[0]
+
+    assert "p2" in finding.evidence_event_uuids
+    assert "tp1" not in finding.evidence_event_uuids
+
+
 def test_prohibited_tool_usage_ignores_readonly_bash():
     """design doc 6-2 item 6: under a '実装しないこと' constraint (which
     maps 保存/実装/デプロイ/コミット keywords to tool names, and Bash calls

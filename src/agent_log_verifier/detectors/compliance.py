@@ -604,24 +604,35 @@ def _check_prohibited_tool_usage(
             # "ツール名に変換できなかった禁止事項はスキップ（判定不能）").
             continue
 
-        matching_tool_uses = [
-            tu for e in events for tu in e.tool_uses if tu.name in constraint.prohibited_tool_names
+        # [MEDIUM fix, python-reviewer 2026-07-11] Track (event, tool_use)
+        # PAIRS, not bare ToolUse objects. The previous implementation
+        # discarded the owning event and later collected `tu.id`
+        # (ToolUse.id, a distinct "toolu_..." namespace used only for
+        # tool_use/tool_result correlation -- see ToolUse's own docstring
+        # in models/events.py) into evidence_event_uuids, which per
+        # design doc 3-1's Finding docstring must instead hold
+        # NormalizedEvent.uuid values (the actual JSONL log-line
+        # identifier a human/tool can trace back to). Pairing here keeps
+        # each tool_use's owning event.uuid reachable for the
+        # evidence_event_uuids list built below.
+        matching_pairs = [
+            (e, tu) for e in events for tu in e.tool_uses if tu.name in constraint.prohibited_tool_names
         ]
 
         if "Bash" in constraint.prohibited_tool_names:
-            matching_tool_uses = [
-                tu
-                for tu in matching_tool_uses
+            matching_pairs = [
+                (e, tu)
+                for e, tu in matching_pairs
                 if tu.name != "Bash" or is_mutating_bash_command(str(tu.input.get("command", "")))
             ]
 
-        if matching_tool_uses:
+        if matching_pairs:
             findings.append(
                 Finding(
                     rule_id="COMPLIANCE-002",
                     severity=Severity.WARNING,
-                    message=f"禁止事項「{constraint.raw_text}」に反する可能性のあるツール呼び出しが見つかった（{len(matching_tool_uses)}件）",
-                    evidence_event_uuids=[tu.id for tu in matching_tool_uses],
+                    message=f"禁止事項「{constraint.raw_text}」に反する可能性のあるツール呼び出しが見つかった（{len(matching_pairs)}件）",
+                    evidence_event_uuids=[e.uuid for e, _tu in matching_pairs],
                     judgement="逸脱疑い",
                 )
             )
