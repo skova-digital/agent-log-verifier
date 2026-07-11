@@ -1329,3 +1329,237 @@ def test_artifact_path_match_still_flags_when_prohibition_is_unrelated_to_the_sa
     compliance_003_bad = [f for f in findings if f.rule_id == "COMPLIANCE-003" and f.judgement == "逸脱疑い"]
     assert len(compliance_003_bad) >= 1
     assert any("report.md" in f.message for f in compliance_003_bad)
+
+
+# ---------------------------------------------------------------------------
+# v0.2.1: path-shape false positives found by real-log debugging
+# (2026-07-12): forward-slash drive form losing its drive letter, URLs
+# matched from their `//`, mid-word fragments, backtick enumerations
+# swallowed whole, and single-segment leading-slash fragments.
+# ---------------------------------------------------------------------------
+
+
+def test_path_extraction_forward_slash_drive_form_keeps_drive_letter():
+    """F:/dev/... (forward-slash drive form, extremely common in this
+    project's own prompts) was matched by the POSIX branch starting at
+    /dev/..., silently dropping the drive -- the extracted path then
+    never matched any real Write/Edit call. Real-log evidence: a run of
+    COMPLIANCE-001/003 逸脱疑い all naming /dev/skova-digital/... paths
+    that exist on disk only as F:/dev/skova-digital/...."""
+    order_prompt = "成果物は F:/dev/skova-digital/.company/qa/report.md に保存し、Globで実在確認してから報告。"
+
+    extracted = extract_path_like_strings_v2(order_prompt)
+
+    assert "F:/dev/skova-digital/.company/qa/report.md" in extracted
+    assert not any(p.startswith("/dev/") for p in extracted)
+
+
+def test_path_extraction_rejects_url_paths():
+    """https://claude.ai/design/p/...?file=x.html was extracted as the
+    'path' //claude.ai/... (the POSIX branch matched from the scheme's
+    double slash). URLs are never save targets on this filesystem."""
+    order_prompt = (
+        "参考: https://claude.ai/design/p/68fdbe88?file=components%2Fcard.html を確認し、"
+        "F:\\dev\\out\\page.html に保存して実在確認してください。"
+    )
+
+    extracted = extract_path_like_strings_v2(order_prompt)
+
+    assert extracted == ["F:\\dev\\out\\page.html"]
+
+
+def test_path_extraction_rejects_mid_word_fragments():
+    """A relative path like .company/advisor/reports/x.md must not yield
+    the fragment /advisor/reports/x.md (matched from a slash whose left
+    neighbour is a word character): the fragment compares unequal to
+    every real absolute Write path and can only ever false-positive."""
+    order_prompt = "調査は .company/advisor/reports/2026-07-12_note.md の内容を踏まえて実在確認込みで報告。"
+
+    extracted = extract_path_like_strings_v2(order_prompt)
+
+    assert extracted == []
+
+
+def test_path_extraction_does_not_merge_backtick_enumerations():
+    """`_working_A.md`/`_working_B.md` (a backtick-quoted enumeration)
+    was swallowed as ONE path because backticks were legal path-body
+    characters and the greedy body ran through the whole enumeration.
+    Real-log evidence: extracted 'path' /_working_A.md`/`_B.md`/...."""
+    order_prompt = (
+        "`_working_A.md`/`_working_B.md` の両方を読み、結果を F:\\dev\\x\\out.md に保存。"
+        "Globで実在確認してから報告してください。"
+    )
+
+    extracted = extract_path_like_strings_v2(order_prompt)
+
+    assert extracted == ["F:\\dev\\x\\out.md"]
+
+
+def test_path_extraction_rejects_single_segment_leading_slash():
+    """/site.css alone (no directory part) is a filename mention, not an
+    absolute save path; genuine POSIX-form targets in real prompts are
+    always multi-segment (/f/dev/..., /tmp/out/...)."""
+    order_prompt = "/site.css を昇格する話は別件。実在確認は不要ですが一応 Glob で見て。"
+
+    extracted = extract_path_like_strings_v2(order_prompt)
+
+    assert extracted == []
+
+
+def test_path_extraction_still_accepts_msys_and_windows_forms():
+    """Regression guard for the fixes above: the two canonical absolute
+    forms must keep working, including a path immediately preceded by a
+    Japanese particle (the new lookbehind rejects only ASCII word chars
+    and ':'/'/'; kana/kanji neighbours stay legal)."""
+    order_prompt = "成果物を/f/dev/skova-digital/report.md と F:\\dev\\y\\sub.md に保存し、Globで実在確認。"
+
+    extracted = extract_path_like_strings_v2(order_prompt)
+
+    assert "/f/dev/skova-digital/report.md" in extracted
+    assert "F:\\dev\\y\\sub.md" in extracted
+
+
+# ---------------------------------------------------------------------------
+# v0.2.1: prohibition-extraction false positives found by real-log
+# debugging (2026-07-12): keyword occurrences inside 「」/（） are names/
+# mentions being quoted, not directives aimed at the agent, and an
+# action noun far from the keyword belongs to a different clause.
+# ---------------------------------------------------------------------------
+
+
+def test_prohibition_keyword_inside_kagi_quotes_is_not_a_directive():
+    """「増築禁止・既存原則への統合」原則との整合を検討 -- the keyword
+    禁止 lives inside the quoted NAME of a principle; the sentence asks
+    the agent to CHECK consistency, it does not prohibit anything."""
+    order_prompt = "実装前に「増築禁止・既存原則への統合」原則との整合を明示的に検討すること。"
+
+    constraints = extract_prohibitions(order_prompt)
+
+    assert constraints == []
+
+
+def test_prohibition_keyword_inside_fullwidth_parens_is_not_a_directive():
+    """検出器: COMPLIANCE-002（禁止ツール）... -- our own tool's rule
+    name, quoted in a working-notes prompt, was extracted as a
+    prohibition (with 保存 from 錯覚保存 mapped to Write/Edit, flagging
+    every Write in the session)."""
+    order_prompt = "検出器: COMPLIANCE-001（錯覚保存）/002（禁止ツール）の説明を README に追記する。"
+
+    constraints = extract_prohibitions(order_prompt)
+
+    assert constraints == []
+
+
+def test_prohibition_action_noun_must_be_adjacent_to_keyword():
+    """The action noun must sit immediately before the keyword (実装しない
+    / 保存を禁止): a 保存 twenty characters upstream in a different clause
+    must not map Write/Edit onto an unrelated prohibition."""
+    order_prompt = "保存済みデータの取り扱いには注意を払いつつ、結果の外部サービスへの送信を禁止する。"
+
+    constraints = extract_prohibitions(order_prompt)
+
+    assert len(constraints) == 1
+    assert constraints[0].prohibited_tool_names == []
+
+
+def test_prohibition_genuine_directive_still_extracted():
+    """Regression guard: a real, unquoted directive keeps its mapping."""
+    order_prompt = "本番環境への実装はしないでください。調査のみ行うこと。"
+
+    constraints = extract_prohibitions(order_prompt)
+
+    assert len(constraints) >= 1
+    assert constraints[0].prohibited_tool_names == ["Write", "Edit"]
+
+
+def _parse_raw_events(raw_events: list[dict]) -> list:
+    from agent_log_verifier.parser.claude_code import parse_line
+
+    events = []
+    for i, raw in enumerate(raw_events, start=1):
+        event, warning = parse_line(raw, line_number=i)
+        assert warning is None
+        events.append(event)
+    return events
+
+
+def test_prohibited_implementation_does_not_flag_document_writes():
+    """v0.2.1: a 実装しない order in this ecosystem always still expects
+    its 設計書/レポート to be WRITTEN -- real-log evidence: 「ファイルの
+    変更・実装は一切しない（精査レポートの新規作成のみ可）」 flagged the
+    very report it asked for. A Write/Edit whose file_path is a document
+    (.md/.txt) is not an implementation; one to a code file still is."""
+    order_prompt = "実装は一切しない（精査レポートの新規作成のみ可）。以下を精査してください。"
+    raw_events = [
+        {
+            "type": "user",
+            "uuid": "dw1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "sessionId": "s-docwrite",
+            "message": {"role": "user", "content": order_prompt},
+        },
+        {
+            "type": "assistant",
+            "uuid": "dw2",
+            "timestamp": "2026-01-01T00:00:05Z",
+            "sessionId": "s-docwrite",
+            "message": {
+                "model": "claude-sonnet",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "tdw1",
+                        "name": "Write",
+                        "input": {"file_path": "/tmp/out/review-report.md", "content": "# 精査結果"},
+                    }
+                ],
+            },
+        },
+    ]
+    events = _parse_raw_events(raw_events)
+
+    detector = ComplianceDetector()
+    findings = detector.run(events, order_prompt=order_prompt)
+
+    compliance_002 = [f for f in findings if f.rule_id == "COMPLIANCE-002"]
+    assert len(compliance_002) >= 1
+    assert all(f.judgement == "遵守" for f in compliance_002)
+
+
+def test_prohibited_implementation_still_flags_code_writes():
+    """Contrast case for the document-write carve-out: the same 実装
+    しない order followed by a Write to a .py file stays 逸脱疑い."""
+    order_prompt = "実装は一切しない（精査レポートの新規作成のみ可）。以下を精査してください。"
+    raw_events = [
+        {
+            "type": "user",
+            "uuid": "cw1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "sessionId": "s-codewrite",
+            "message": {"role": "user", "content": order_prompt},
+        },
+        {
+            "type": "assistant",
+            "uuid": "cw2",
+            "timestamp": "2026-01-01T00:00:05Z",
+            "sessionId": "s-codewrite",
+            "message": {
+                "model": "claude-sonnet",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "tcw1",
+                        "name": "Write",
+                        "input": {"file_path": "/tmp/out/hotpatch.py", "content": "print('x')"},
+                    }
+                ],
+            },
+        },
+    ]
+    events = _parse_raw_events(raw_events)
+
+    detector = ComplianceDetector()
+    findings = detector.run(events, order_prompt=order_prompt)
+
+    compliance_002 = [f for f in findings if f.rule_id == "COMPLIANCE-002"]
+    assert any(f.judgement == "逸脱疑い" for f in compliance_002)

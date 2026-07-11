@@ -107,9 +107,41 @@ _ARTIFACT_EXTENSIONS = (
 # immediately follow (which would indicate a longer/different real
 # extension was truncated).
 _ARTIFACT_EXTENSION_ALTERNATION = "|".join(sorted(_ARTIFACT_EXTENSIONS, key=len, reverse=True))
+
+# v0.2.1 (real-log debugging 2026-07-12): the v0.2 pattern's two branches
+# each produced a distinct false-positive family, all observed in a live
+# re-scan of this machine's own project directory:
+#   - the Windows branch only knew `X:\`, so the equally common
+#     forward-slash drive form `F:/dev/...` fell through to the POSIX
+#     branch and was extracted as `/dev/...` -- a path that exists
+#     nowhere, so every such prompt scored a false 逸脱疑い;
+#   - the POSIX branch matched ANY `/`, so URLs (`https://claude.ai/...`
+#     from their `//`), mid-word relative-path fragments
+#     (`.company/advisor/x.md` -> `/advisor/x.md`), and one-segment
+#     mentions (`/site.css`) all extracted;
+#   - both branches' `[^\s、。]` body legalized backticks, so quoted
+#     enumerations (`a.md`/`b.md`/`c.md`) were swallowed as ONE path.
+# Countermeasures, in the same order: a unified `[\\/]` drive branch
+# guarded by an ASCII lookbehind (which also stops `https:` matching as
+# drive `s:`); the same lookbehind on the POSIX branch (ASCII-only, so
+# a path glued to a Japanese particle -- 成果物を/f/dev/... -- stays
+# extractable) plus a >=2-segment requirement; and quote/bracket/paren
+# characters removed from the legal body set.
+_PATH_BODY_CHARS = r"[^\s、。「」()（）`]"
+_POSIX_SEGMENT_CHARS = r"[^\s、。「」()（）`/]"
 _PATH_LIKE_PATTERN_V2 = re.compile(
-    r"(?:[A-Za-z]:\\[^\s、。]+\.(?:" + _ARTIFACT_EXTENSION_ALTERNATION + r")(?![A-Za-z0-9])"
-    r"|/[^\s、。]+\.(?:" + _ARTIFACT_EXTENSION_ALTERNATION + r")(?![A-Za-z0-9]))"
+    r"(?:(?<![A-Za-z0-9_])[A-Za-z]:[\\/]"
+    + _PATH_BODY_CHARS
+    + r"+\.(?:"
+    + _ARTIFACT_EXTENSION_ALTERNATION
+    + r")(?![A-Za-z0-9])"
+    r"|(?<![A-Za-z0-9_:/])/(?:"
+    + _POSIX_SEGMENT_CHARS
+    + r"+/)+"
+    + _POSIX_SEGMENT_CHARS
+    + r"+\.(?:"
+    + _ARTIFACT_EXTENSION_ALTERNATION
+    + r")(?![A-Za-z0-9]))"
 )
 
 # v0.2 design doc 2-2 (improvement B): window radius (characters) scanned
@@ -577,6 +609,22 @@ def detect_illusory_save(events: list[NormalizedEvent], *, order_prompt: str) ->
     return findings
 
 
+# v0.2.1: file extensions treated as documents (not code) for the
+# 実装-prohibition carve-out in _check_prohibited_tool_usage. Deliberately
+# short: .md design docs / review reports and .txt notes are the ordered
+# deliverables of a 設計のみ order; everything else (py/ts/html/css/...)
+# counts as implementation.
+_DOCUMENT_EXTENSIONS = (".md", ".txt")
+
+
+def _is_document_write(tool_use: Any) -> bool:
+    """True for a Write/Edit whose file_path targets a document file."""
+    if tool_use.name not in ("Write", "Edit"):
+        return False
+    file_path = str(tool_use.input.get("file_path", ""))
+    return file_path.lower().endswith(_DOCUMENT_EXTENSIONS)
+
+
 def _check_prohibited_tool_usage(
     events: list[NormalizedEvent], constraints: list[ExtractedConstraint]
 ) -> list[Finding]:
@@ -621,6 +669,18 @@ def _check_prohibited_tool_usage(
                 for e, tu in matching_pairs
                 if tu.name != "Bash" or is_mutating_bash_command(str(tu.input.get("command", "")))
             ]
+
+        # v0.2.1 (real-log debugging 2026-07-12): a 実装しない order in
+        # this ecosystem always still expects its 設計書/レポート to be
+        # written -- 実装 means code, and the design doc / review report
+        # IS the ordered deliverable. Live example: 「ファイルの変更・
+        # 実装は一切しない（精査レポートの新規作成のみ可）」 flagged the
+        # very report it asked for. Writes/Edits to document files are
+        # therefore not "implementation"; code files still are. 保存-
+        # mapped prohibitions are deliberately untouched (a save ban
+        # covers documents too).
+        if "実装" in constraint.prohibited_action_keywords:
+            matching_pairs = [(e, tu) for e, tu in matching_pairs if not _is_document_write(tu)]
 
         if matching_pairs:
             findings.append(

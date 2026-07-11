@@ -24,6 +24,22 @@ from pydantic import BaseModel, ConfigDict, Field
 # any of these is treated as a candidate prohibition statement.
 _PROHIBITION_KEYWORDS = ("しない", "禁止", "行わない", "してはならない", "避ける")
 
+# v0.2.1 (real-log debugging 2026-07-12): a keyword occurrence INSIDE a
+# quoted span is a name/mention, not a directive aimed at the agent.
+# Live examples: 「増築禁止・既存原則への統合」原則との整合を検討 (the
+# quoted NAME of a principle), COMPLIANCE-002（禁止ツール） (this very
+# tool's own rule name) -- both were extracted as prohibitions and, with
+# an action noun found anywhere upstream, mapped onto Write/Edit,
+# flagging every save in the session.
+_QUOTE_PAIRS = (("「", "」"), ("（", "）"), ("(", ")"))
+
+# v0.2.1: the action noun must sit immediately before the keyword
+# (実装しない / 保存を禁止 / 実装には着手しない all fit comfortably); a
+# noun 20+ characters upstream belongs to a different clause (live
+# example: 錯覚保存）/002（禁止ツール -- 保存 8 chars before an unrelated
+# 禁止 mapped Write/Edit onto working-notes prose).
+_ACTION_NOUN_ADJACENCY_CHARS = 12
+
 # design doc 3-2 _ACTION_TO_TOOL_NAMES: maps a natural-language action noun
 # (found immediately before a prohibition keyword) to the tool name(s)
 # whose usage would violate that prohibition. Bash-mapped actions
@@ -143,19 +159,42 @@ def split_into_sentences(order_prompt: str) -> list[str]:
     return [s.strip() for s in _SENTENCE_SPLIT_PATTERN.split(order_prompt) if s.strip()]
 
 
-def _extract_noun_phrase_before_keyword(sentence: str, keyword: str) -> str | None:
+def _keyword_position_outside_quotes(sentence: str, keyword: str) -> int | None:
+    """v0.2.1: position of the first `keyword` occurrence that is NOT
+    inside an open 「」/（）/() span, or None. Quote state is judged by
+    counting openers vs closers before the occurrence -- crude but
+    sufficient for the observed single-level quoting in real order
+    prompts (see _QUOTE_PAIRS' live examples)."""
+    start = 0
+    while True:
+        pos = sentence.find(keyword, start)
+        if pos == -1:
+            return None
+        inside_quotes = any(
+            sentence.count(open_ch, 0, pos) > sentence.count(close_ch, 0, pos)
+            for open_ch, close_ch in _QUOTE_PAIRS
+        )
+        if not inside_quotes:
+            return pos
+        start = pos + 1
+
+
+def _extract_noun_phrase_before_keyword(sentence: str, keyword_pos: int) -> str | None:
     """design doc 3-2: extract_noun_phrase_before_keyword -- a simple
     heuristic that looks up the _ACTION_TO_TOOL_NAMES table's known action
     nouns and returns whichever one appears immediately before the
     prohibition keyword's position in the sentence (i.e. the noun phrase
     that the prohibition keyword is negating). Returns None if no known
     action noun is found immediately adjacent (a legitimate "判定不能"
-    outcome per design doc 3-2's stated precision limits, not an error)."""
-    keyword_pos = sentence.find(keyword)
-    if keyword_pos == -1:
-        return None
+    outcome per design doc 3-2's stated precision limits, not an error).
 
-    preceding_text = sentence[:keyword_pos]
+    v0.2.1: "immediately before" is now literal -- only the
+    _ACTION_NOUN_ADJACENCY_CHARS-character window directly ahead of the
+    keyword is searched (previously the whole preceding sentence was,
+    letting a 保存 from an unrelated clause map Write/Edit onto a
+    prohibition about something else entirely)."""
+    window_start = max(0, keyword_pos - _ACTION_NOUN_ADJACENCY_CHARS)
+    preceding_text = sentence[window_start:keyword_pos]
     best_match: str | None = None
     best_match_pos = -1
     for action_noun in _ACTION_TO_TOOL_NAMES:
@@ -168,9 +207,9 @@ def _extract_noun_phrase_before_keyword(sentence: str, keyword: str) -> str | No
 
 def extract_prohibitions(order_prompt: str) -> list[ExtractedConstraint]:
     """design doc 3-2: extract_prohibitions -- for each sentence
-    containing a prohibition keyword, record a PROHIBITION constraint,
-    mapping the preceding noun phrase (if recognized) to tool names via
-    _ACTION_TO_TOOL_NAMES.
+    containing a prohibition keyword (outside quoted spans; v0.2.1),
+    record a PROHIBITION constraint, mapping the immediately preceding
+    noun phrase (if recognized) to tool names via _ACTION_TO_TOOL_NAMES.
 
     Known false-positive risk (design doc 3-2, carried over verbatim):
     double negation ("〜しないと動かない") or negation-of-negation ("禁止
@@ -181,11 +220,16 @@ def extract_prohibitions(order_prompt: str) -> list[ExtractedConstraint]:
     """
     constraints: list[ExtractedConstraint] = []
     for sentence in split_into_sentences(order_prompt):
-        matched_keyword = next((kw for kw in _PROHIBITION_KEYWORDS if kw in sentence), None)
+        matched_keyword: str | None = None
+        matched_pos = -1
+        for kw in _PROHIBITION_KEYWORDS:
+            pos = _keyword_position_outside_quotes(sentence, kw)
+            if pos is not None and (matched_pos == -1 or pos < matched_pos):
+                matched_keyword, matched_pos = kw, pos
         if matched_keyword is None:
             continue
 
-        preceding_noun_phrase = _extract_noun_phrase_before_keyword(sentence, matched_keyword)
+        preceding_noun_phrase = _extract_noun_phrase_before_keyword(sentence, matched_pos)
         tool_names = _ACTION_TO_TOOL_NAMES.get(preceding_noun_phrase, []) if preceding_noun_phrase else []
 
         constraints.append(
