@@ -499,6 +499,34 @@ def test_strip_reference_sections_removes_heading_block_only():
     assert "/tmp/output/final.md" in stripped
 
 
+def test_strip_reference_sections_inline_form_without_comma_does_not_wipe_whole_prompt():
+    """[HIGH, python-reviewer] Reviewer-reproduced bug: when an inline-form
+    marker (e.g. "参考資料") is followed by prose that contains NEITHER a
+    Japanese comma "、" NOR a newline anywhere before the end of the
+    string (i.e. clause_end's re.search finds nothing), the old fallback
+    used `block_end = len(order_prompt)` for the "no candidates" case --
+    but that fallback is shared by BOTH the heading-block form (where
+    "remove to end of string" is the correct behavior when there's no
+    following blank line) AND the inline-clause form (where it is NOT
+    correct: it silently erases the rest of the prompt, including a
+    genuine save-target path, rather than removing only the marker's own
+    short clause). Reproduced exactly: "参考資料を確認しつつ
+    /tmp/output/final.md に保存してから実在確認をお願いします。" has no
+    "、" or "\\n" anywhere after "参考資料", so the whole string was wiped
+    to "" and detect_illusory_save's step-2 path extraction silently
+    degraded to judgement="判定不能" for a prompt that in fact names an
+    unambiguous, extractable save target."""
+    order_prompt = "参考資料を確認しつつ /tmp/output/final.md に保存してから実在確認をお願いします。"
+
+    stripped = strip_reference_sections(order_prompt)
+
+    assert stripped != ""
+    assert "/tmp/output/final.md" in stripped
+
+    extracted = extract_path_like_strings_v2(order_prompt)
+    assert any("final.md" in p for p in extracted)
+
+
 # ---------------------------------------------------------------------------
 # v0.2: improvement D -- artifact extension whitelist (design doc 2-4,
 # section 6-2 item 4: test_artifact_extension_whitelist_excludes_non_path_noise)

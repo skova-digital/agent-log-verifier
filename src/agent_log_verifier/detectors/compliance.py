@@ -313,6 +313,15 @@ def strip_reference_sections(order_prompt: str) -> str:
             blank_line = re.search(r"\n[ \t]*\n", order_prompt[search_from:])
             if blank_line is not None:
                 block_end_candidates.append(search_from + blank_line.end())
+            # [HIGH fix, python-reviewer 2026-07-11] Heading-block form
+            # only: if there is no following blank line (the list runs to
+            # the very end of the prompt with nothing after it), removing
+            # to end-of-string is the correct behavior -- this is a
+            # genuine numbered/bulleted reference list with nothing else
+            # in the prompt to preserve. This len(order_prompt) fallback
+            # must NOT be shared with the inline-clause branch below (see
+            # that branch's own fix note for why).
+            block_end = min(block_end_candidates) if block_end_candidates else len(order_prompt)
         else:
             # Inline-clause form: stop at the next Japanese comma or
             # newline, whichever comes first, so only this marker's own
@@ -321,7 +330,22 @@ def strip_reference_sections(order_prompt: str) -> str:
             if clause_end is not None:
                 block_end_candidates.append(search_from + clause_end.end())
 
-        block_end = min(block_end_candidates) if block_end_candidates else len(order_prompt)
+            # [HIGH fix, python-reviewer 2026-07-11] Reviewer-reproduced
+            # bug: the inline-clause form previously shared the
+            # heading-block branch's len(order_prompt) fallback for "no
+            # candidates found" -- but for inline form, "no candidates"
+            # means the marker's own clause has NO comma/newline anywhere
+            # before the end of the string (e.g. "参考資料を確認しつつ
+            # /tmp/output/final.md に保存してから実在確認をお願いします。"
+            # has no "、" or "\n" after "参考資料" at all), which is a
+            # short mid-sentence marker, not a heading. Falling back to
+            # len(order_prompt) there silently erased the entire rest of
+            # the prompt -- including a genuine save-target path -- rather
+            # than removing only the marker text itself. The fallback for
+            # this branch is `search_from` (i.e. remove only the marker,
+            # keep everything after it untouched) instead.
+            block_end = min(block_end_candidates) if block_end_candidates else search_from
+
         cursor = block_end
 
     return "".join(result_parts)
