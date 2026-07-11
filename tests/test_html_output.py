@@ -153,6 +153,31 @@ def test_render_html_tables_are_user_adjustable():
     assert "table-layout: fixed" in rendered
 
 
+def test_render_html_compliance_rows_carry_rule_id_for_filtering():
+    """The rule_id select shipped unwired in the first dashboard build;
+    rows now carry data-rule-id so the (newly wired) filter can act on
+    them -- discovered when LOOP-00x rows joined the table and filtering
+    to them did nothing."""
+    findings = {
+        "compliance": [
+            _compliance_finding("COMPLIANCE-001", "逸脱疑い", "パスが見つからない"),
+            _compliance_finding("LOOP-002", "逸脱疑い", "ループ疑い: 同一呼び出しが3回失敗"),
+        ],
+        "liveness": [],
+    }
+
+    rendered = render_html(
+        scan_target="demo/",
+        sessions={"main": 1, "subagents": 0},
+        findings=findings,
+        generated_at=_NOW,
+    )
+
+    assert 'data-rule-id="COMPLIANCE-001"' in rendered
+    assert 'data-rule-id="LOOP-002"' in rendered
+    assert '<option value="LOOP-002">LOOP-002</option>' in rendered
+
+
 def test_render_html_hero_metrics_reflect_running_and_new_deviation_counts():
     """Hero block's 3 headline numbers -- "走行中 N体" / "直近1時間の新規
     逸脱疑い N件" / "最終スキャン N秒前" -- must reflect the actual input

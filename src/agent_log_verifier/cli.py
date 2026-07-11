@@ -46,6 +46,7 @@ from typing import Any
 
 from agent_log_verifier.detectors.base import DetectorRegistry, Finding
 from agent_log_verifier.detectors.compliance import ComplianceDetector, segment_main_session_into_turns
+from agent_log_verifier.detectors.loops import LoopDetector
 from agent_log_verifier.detectors.liveness import (
     STALE_THRESHOLD_MINUTES_DEFAULT,
     STOPPED_THRESHOLD_MINUTES_DEFAULT,
@@ -233,7 +234,7 @@ def _build_registry(*, detector_filter: list[str] | None) -> DetectorRegistry:
     does not carry.
     """
     registry = DetectorRegistry()
-    all_detectors: dict[str, Any] = {"compliance": ComplianceDetector()}
+    all_detectors: dict[str, Any] = {"compliance": ComplianceDetector(), "loop": LoopDetector()}
     names_to_register = detector_filter if detector_filter else list(all_detectors.keys())
     for name in names_to_register:
         if name in all_detectors:
@@ -252,7 +253,7 @@ def run_scan(
     """Design doc 5-1: scan a project directory or single .jsonl file.
     Returns (sessions_summary, findings_by_detector).
     """
-    detectors_wanted = detector_filter if detector_filter else ["compliance", "liveness"]
+    detectors_wanted = detector_filter if detector_filter else ["compliance", "loop", "liveness"]
     registry = _build_registry(detector_filter=[d for d in detectors_wanted if d != "liveness"])
     liveness_wanted = "liveness" in detectors_wanted
 
@@ -329,6 +330,14 @@ def run_scan(
             )
             all_findings.setdefault("liveness", [])
             all_findings["liveness"].append(liveness_finding)
+
+    # Presentation-level fold: LOOP-001/002 findings ride in the same
+    # rule_id/judgement table as COMPLIANCE-00x (their judgement is
+    # 逸脱疑い, so the hero counter / amber banner / default filter all
+    # treat a loop as attention-worthy without any renderer changes);
+    # the rule_id column and its filter keep them distinguishable.
+    if "loop" in all_findings:
+        all_findings.setdefault("compliance", []).extend(all_findings.pop("loop"))
 
     sessions = {"main": len(main_sessions), "subagents": len(subagent_sessions)}
     return sessions, all_findings

@@ -371,6 +371,7 @@ def _render_compliance_rows(rows: list[tuple[Finding, bool, bool]]) -> str:
         page_hidden = "1" if i >= _DEFAULT_VISIBLE_ROWS else "0"
         out.append(
             f'<tr class="compliance-row" data-judgement="{_esc(judgement)}" '
+            f'data-rule-id="{_esc(finding.rule_id)}" '
             f'data-recent="{recent_flag}" data-page-hidden="{page_hidden}" data-row-index="{i}">'
             f"<td>{_esc(finding.rule_id)}</td>"
             f'<td><span class="badge badge-{css_class}">{_esc(label)}</span></td>'
@@ -897,18 +898,25 @@ _JS = """
 
   applyLivenessVisibility();
 
-  // --- Compliance tab: judgement filter + recency toggle + pagination ---
+  // --- Compliance tab: judgement filter + rule filter + recency toggle
+  // + pagination ---
   function applyComplianceVisibility() {
     var active = document.querySelector('#compliance-filters button[aria-pressed="true"]');
     var wanted = active ? active.getAttribute('data-judgement-filter') : '逸脱疑い';
+    // The rule_id select shipped unwired in the first dashboard build (a
+    // decorative control); discovered when LOOP-00x rows joined the
+    // table and filtering to them did nothing.
+    var ruleSel = document.getElementById('rule-id-filter');
+    var wantedRule = ruleSel ? ruleSel.value : 'all';
     var showPast = document.getElementById('toggle-show-past').getAttribute('aria-pressed') === 'true';
     var pageLimit = parseInt(document.getElementById('compliance-body').getAttribute('data-page-limit') || '20', 10);
     var visibleCount = 0;
     document.querySelectorAll('#compliance-body tr.compliance-row').forEach(function (row) {
       var judgementMatches = wanted === 'all' || row.getAttribute('data-judgement') === wanted;
+      var ruleMatches = wantedRule === 'all' || row.getAttribute('data-rule-id') === wantedRule;
       var recent = row.getAttribute('data-recent') === '1';
       var recencyMatches = showPast || recent;
-      var eligible = judgementMatches && recencyMatches;
+      var eligible = judgementMatches && ruleMatches && recencyMatches;
       if (!eligible) { row.hidden = true; return; }
       visibleCount += 1;
       row.hidden = visibleCount > pageLimit;
@@ -940,6 +948,13 @@ _JS = """
       var pressed = showPastBtn.getAttribute('aria-pressed') === 'true';
       showPastBtn.setAttribute('aria-pressed', String(!pressed));
       showPastBtn.textContent = !pressed ? '過去分を隠す' : '過去分も表示';
+      applyComplianceVisibility();
+    });
+  }
+
+  var ruleFilterSel = document.getElementById('rule-id-filter');
+  if (ruleFilterSel) {
+    ruleFilterSel.addEventListener('change', function () {
       applyComplianceVisibility();
     });
   }
@@ -1315,6 +1330,8 @@ _LIVE_JS = """
     if (sp) { s.past = sp.getAttribute('aria-pressed'); }
     var jf = document.querySelector('#compliance-filters button[aria-pressed="true"]');
     if (jf) { s.judge = jf.getAttribute('data-judgement-filter'); }
+    var rf = document.getElementById('rule-id-filter');
+    if (rf) { s.rule = rf.value; }
     var lb = document.getElementById('liveness-body');
     if (lb) { s.livLimit = lb.getAttribute('data-page-limit'); }
     var cb = document.getElementById('compliance-body');
@@ -1343,6 +1360,14 @@ _LIVE_JS = """
       document.querySelectorAll('#compliance-filters button').forEach(function (b) {
         b.setAttribute('aria-pressed', b.getAttribute('data-judgement-filter') === s.judge ? 'true' : 'false');
       });
+    }
+    if (s.rule) {
+      var rf = document.getElementById('rule-id-filter');
+      // Options are re-rendered from the fresh findings each swap; only
+      // restore a selection that still exists (else stay on 'all').
+      if (rf && Array.prototype.some.call(rf.options, function (o) { return o.value === s.rule; })) {
+        rf.value = s.rule;
+      }
     }
     var lb = document.getElementById('liveness-body');
     if (lb && s.livLimit) { lb.setAttribute('data-page-limit', s.livLimit); }
