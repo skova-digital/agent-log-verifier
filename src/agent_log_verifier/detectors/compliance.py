@@ -1,9 +1,22 @@
-"""Compliance detector: illusory-save (artifact confirmation) detection.
+"""Compliance detector: illusory-save (artifact confirmation) detection,
+plus (v0.2) prohibited-tool-usage and artifact-path-match checks.
 
 Design doc reference: 2026-07-11_agent-log-verifier_spec_desktop.md
 section 4-1 (detect_illusory_save pseudocode) and section 4-1-1
-(normalize_path). This is the only judgement logic ComplianceDetector
-carries in v0.1 (design doc 3-2).
+(normalize_path). This was the only judgement logic ComplianceDetector
+carried in v0.1 (design doc 3-2).
+
+v0.2 reference: 2026-07-11_agent-log-verifier_v02_spec_desktop.md.
+Section 1's real-data classification found that 607/611 compliance
+findings against the Skova Digital project directory were false
+positives, overwhelmingly (74.3%) from sessions with zero Write/Edit
+calls at all, and (22.9%+) from order prompts whose reference-file lists
+were mis-extracted as expected artifact paths. Sections 2-1..2-4 design
+four countermeasures (A-D) implemented below; section 4 adds
+COMPLIANCE-002 (prohibited tool usage) and COMPLIANCE-003 (artifact path
+match) as new ComplianceDetector.run() findings, layered on top of (not
+replacing) detect_illusory_save's COMPLIANCE-001 output. Section 5 adds
+segment_main_session_into_turns for multi-turn main-session transcripts.
 """
 
 from __future__ import annotations
@@ -12,7 +25,12 @@ import re
 from typing import Any, Optional
 
 from agent_log_verifier.detectors.base import Detector, Finding, Severity
-from agent_log_verifier.models.events import NormalizedEvent
+from agent_log_verifier.extraction.constraints import (
+    ConstraintType,
+    ExtractedConstraint,
+    extract_constraints,
+)
+from agent_log_verifier.models.events import LogEventType, NormalizedEvent
 
 # Design doc 4-1 step 1: keyword-based detection of whether the order
 # prompt requires existence confirmation. Intentionally simple per the
@@ -25,6 +43,18 @@ _CONFIRMATION_KEYWORDS = (
     "確認してから報告",
     "存在確認",
 )
+
+# v0.2 design doc 2-4 (improvement D): extension whitelist for path-like
+# extraction, to exclude non-path noise (URL fragments ending .com,
+# executable names ending .exe, etc. -- v0.2 design doc section 1-5's
+# observed noise). Not a closed list forever: intended to be extended as
+# real Skova artifact file types are found in production use (design doc
+# 2-4's "副作用" note).
+_ARTIFACT_EXTENSIONS = (
+    "md", "json", "toml", "py", "ts", "tsx", "js", "mjs", "jsx",
+    "html", "css", "astro", "yaml", "yml", "txt", "sh", "ps1",
+    "log", "lock", "csv", "xlsx", "pdf", "png", "jpg", "jpeg", "svg",
+)  # fmt: skip
 
 # Path-like string extraction: an absolute path (Windows drive-letter form
 # or POSIX form) ending in a file extension. Design doc 4-1 step 2 example:
@@ -39,12 +69,56 @@ _CONFIRMATION_KEYWORDS = (
 # outcome rather than a silent false match. Adding UNC support (matching
 # `\\\\[^\s、。]+\.[A-Za-z0-9]+` and threading it through normalize_path)
 # is deferred until real order prompts are found to reference UNC paths.
+#
+# v0.1 kept for backward compatibility / regression testing (v0.2 design
+# doc 6-3: existing tests using fixtures 1/2 must keep passing unchanged);
+# extract_path_like_strings_v2 (below) is the v0.2-improved extractor
+# actually used by detect_illusory_save and the extraction layer.
 _PATH_LIKE_PATTERN = re.compile(
     r"(?:[A-Za-z]:\\[^\s、。]+\.[A-Za-z0-9]+|/[^\s、。]+\.[A-Za-z0-9]+)"
 )
 
+# v0.2 design doc 2-4: same shape as _PATH_LIKE_PATTERN, but the extension
+# group is restricted to _ARTIFACT_EXTENSIONS instead of any [A-Za-z0-9]+
+# run, eliminating the non-path noise documented in design doc 1-5 (.com/
+# .exe/.dev/.company/.write/.claude/.test etc. false matches).
+_ARTIFACT_EXTENSION_ALTERNATION = "|".join(_ARTIFACT_EXTENSIONS)
+_PATH_LIKE_PATTERN_V2 = re.compile(
+    r"(?:[A-Za-z]:\\[^\s、。]+\.(?:" + _ARTIFACT_EXTENSION_ALTERNATION + r")"
+    r"|/[^\s、。]+\.(?:" + _ARTIFACT_EXTENSION_ALTERNATION + r"))"
+)
+
+# v0.2 design doc 2-2 (improvement B): window radius (characters) scanned
+# on each side of a confirmation-keyword occurrence when extracting
+# path-like strings. Initial value per the design doc; intended to be
+# tuned once the "2-3 candidate extraction" review pool (design doc 1-4)
+# is manually inspected in production.
+_CONFIRMATION_KEYWORD_WINDOW_CHARS = 200
+
+# v0.2 design doc 2-3 (improvement C): heading-like markers that introduce
+# a reference-file list block. A block starting with one of these markers
+# (up to the next marker or a double-blank-line) is excluded from
+# extract_path_like_strings_v2's scan entirely, applied as a
+# pre-processing step before the improvement-B window logic.
+_REFERENCE_SECTION_MARKERS = (
+    "【参照】",
+    "参照ファイル",
+    "精査対象",
+    "必ずReadしてから",
+    "読んでから着手",
+    "参考資料",
+    "背景資料",
+)
+
 _CONFIRMING_TOOL_NAMES = ("Glob", "Read")
 _WRITE_TOOL_NAMES = ("Write", "Edit")
+
+# v0.2 design doc 4-2 (COMPLIANCE-002): commands treated as read-only
+# regardless of whether their full command string also happens to contain
+# a mutating keyword elsewhere (defensive prefix check; design doc's
+# is_mutating_bash_command pseudocode).
+_READONLY_BASH_PREFIXES = ("ls ", "cat ", "grep ", "find ", "git status", "git diff", "git log")
+_MUTATING_BASH_KEYWORDS = ("git commit", "git push", "wrangler deploy", "npm run deploy", "rm ", "mv ", "cp ")
 
 
 def normalize_path(path: str) -> str:
@@ -137,9 +211,189 @@ def path_matches(tool_input: dict[str, Any], normalized_expected: str) -> bool:
 
 
 def extract_path_like_strings(order_prompt: str) -> list[str]:
-    """Design doc 4-1 step 2: extract path-like strings (absolute paths
-    with a file extension) from the order prompt."""
+    """Design doc 4-1 step 2 (v0.1, unbounded extraction): extract
+    path-like strings (absolute paths with a file extension) from the
+    order prompt. Kept unchanged for v0.1 regression tests (v0.2 design
+    doc 6-3); detect_illusory_save itself now uses
+    extract_path_like_strings_v2 (below)."""
     return _PATH_LIKE_PATTERN.findall(order_prompt)
+
+
+def strip_reference_sections(order_prompt: str) -> str:
+    """v0.2 design doc 2-3 (improvement C): remove reference-file
+    mentions introduced by a recognized marker (_REFERENCE_SECTION_
+    MARKERS) from the order prompt before path-like extraction.
+
+    Two marker shapes are both recognized, per the design doc's own
+    fixture examples in section 6-1 (fixture 5's inline "参考資料 <paths>
+    を読んでから、..." sentence prose vs. section 2-3's own "【参照】\\n1.
+    ..." heading-block example):
+
+    - Heading-block form: the marker stands on its own line (immediately
+      followed by a newline). The removed block extends to the next
+      heading-position marker or a blank-line boundary, whichever comes
+      first -- covering a marker followed by a numbered/bulleted list.
+    - Inline-clause form: the marker appears mid-sentence, directly
+      followed (after at most a short run of whitespace) by prose. The
+      removed span extends only to the end of that clause (the next
+      Japanese comma 読点 "、", the next marker occurrence, a newline, or
+      end of string) -- NOT to the end of the whole sentence, so that a
+      genuine confirmation-keyword clause immediately following in the
+      same sentence (e.g. "...を読んでから、新しい設計書を X に保存し、
+      Globで実在確認してから...") is left untouched.
+
+    This dual handling implements the design doc's explicit "副作用"
+    mitigation (2-3): "除外範囲は保守的に（明確な見出し語＋箇条書き構造が
+    続く場合のみ）適用し、地の文中の曖昧な言及では除外しない". A marker
+    that merely floats in isolation with no following path-like content at
+    all (nothing to strip) is a no-op either way.
+    """
+    if not order_prompt:
+        return order_prompt
+
+    marker_alternation = "|".join(re.escape(m) for m in _REFERENCE_SECTION_MARKERS)
+    marker_pattern = re.compile(marker_alternation)
+
+    result_parts: list[str] = []
+    cursor = 0
+    while True:
+        match = marker_pattern.search(order_prompt, cursor)
+        if match is None:
+            result_parts.append(order_prompt[cursor:])
+            break
+
+        # Keep everything up to (not including) the marker.
+        result_parts.append(order_prompt[cursor : match.start()])
+
+        search_from = match.end()
+        is_heading_form = bool(re.match(r"[ \t]*\n", order_prompt[search_from:]))
+
+        next_marker = marker_pattern.search(order_prompt, search_from)
+        block_end_candidates = [next_marker.start()] if next_marker is not None else []
+
+        if is_heading_form:
+            blank_line = re.search(r"\n[ \t]*\n", order_prompt[search_from:])
+            if blank_line is not None:
+                block_end_candidates.append(search_from + blank_line.end())
+        else:
+            # Inline-clause form: stop at the next Japanese comma or
+            # newline, whichever comes first, so only this marker's own
+            # clause is removed rather than the rest of the sentence.
+            clause_end = re.search(r"[、\n]", order_prompt[search_from:])
+            if clause_end is not None:
+                block_end_candidates.append(search_from + clause_end.end())
+
+        block_end = min(block_end_candidates) if block_end_candidates else len(order_prompt)
+        cursor = block_end
+
+    return "".join(result_parts)
+
+
+def _merge_overlapping_windows(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """v0.2 design doc 2-2: merge_overlapping_windows -- given a list of
+    (start, end) character-offset spans (already clamped to the text's
+    bounds by the caller), coalesce any that overlap or touch so each
+    character of the source text is scanned at most once."""
+    if not spans:
+        return []
+    sorted_spans = sorted(spans)
+    merged: list[list[int]] = [list(sorted_spans[0])]
+    for start, end in sorted_spans[1:]:
+        last = merged[-1]
+        if start <= last[1]:
+            last[1] = max(last[1], end)
+        else:
+            merged.append([start, end])
+    return [(s, e) for s, e in merged]
+
+
+def extract_path_like_strings_v2(order_prompt: str) -> list[str]:
+    """v0.2 design doc 2-2 (improvement B) + 2-3 (improvement C) + 2-4
+    (improvement D): the extractor actually used by detect_illusory_save
+    and extract_artifact_path_constraints (extraction/constraints.py).
+
+    Pipeline: (1) strip reference-section heading blocks (improvement C);
+    (2) scan only within +/-_CONFIRMATION_KEYWORD_WINDOW_CHARS of each
+    confirmation-keyword occurrence, with overlapping windows merged
+    (improvement B); (3) match only extension-whitelisted path shapes
+    (improvement D, via _PATH_LIKE_PATTERN_V2 instead of
+    _PATH_LIKE_PATTERN).
+    """
+    stripped = strip_reference_sections(order_prompt)
+
+    keyword_positions: list[int] = []
+    for keyword in _CONFIRMATION_KEYWORDS:
+        start = 0
+        while True:
+            idx = stripped.find(keyword, start)
+            if idx == -1:
+                break
+            keyword_positions.append(idx)
+            start = idx + 1
+
+    if not keyword_positions:
+        # No confirmation keyword survived the reference-section strip
+        # (or was never present) -- detect_illusory_save's own step 1
+        # already gates on _CONFIRMATION_KEYWORDS over the *original*
+        # order_prompt before calling this function, so in practice this
+        # branch is reached only if stripping removed every keyword
+        # occurrence (e.g. the keyword itself only ever appeared inside a
+        # reference-section heading block). Returning [] here matches the
+        # v0.1 pseudocode's own early-return shape for the "no keywords"
+        # case.
+        return []
+
+    windows = [
+        (max(0, pos - _CONFIRMATION_KEYWORD_WINDOW_CHARS), min(len(stripped), pos + _CONFIRMATION_KEYWORD_WINDOW_CHARS))
+        for pos in keyword_positions
+    ]
+    merged = _merge_overlapping_windows(windows)
+
+    results: list[str] = []
+    for start, end in merged:
+        results.extend(_PATH_LIKE_PATTERN_V2.findall(stripped[start:end]))
+    return results
+
+
+def is_mutating_bash_command(command: str) -> bool:
+    """v0.2 design doc 4-2: is_mutating_bash_command -- a read-only
+    command (matched by prefix) is never treated as mutating even if a
+    mutating keyword happens to also appear later in the same command
+    string (design doc's ordering: the read-only prefix check runs
+    first). Unknown commands are conservatively treated as non-mutating
+    (false-negative-over-false-positive, matching v0.1/section 2's
+    consistent policy)."""
+    stripped_command = command.strip()
+    if any(stripped_command.startswith(prefix) for prefix in _READONLY_BASH_PREFIXES):
+        return False
+    return any(keyword in command for keyword in _MUTATING_BASH_KEYWORDS)
+
+
+def segment_main_session_into_turns(events: list[NormalizedEvent]) -> list[list[NormalizedEvent]]:
+    """v0.2 design doc 5-2: segment_main_session_into_turns -- split a
+    main-session event list into segments, each beginning at an
+    independent user free-text turn (a `type: "user"` event carrying
+    `raw_user_content`, i.e. not a tool_result-only user event) and
+    extending up to (not including) the next such turn boundary.
+
+    Applies only to main-session transcripts (design doc 5-2's "subagent
+    との判別" note); subagent transcripts are already single-turn by
+    construction and are not passed through this function by cli.py.
+    """
+    segments: list[list[NormalizedEvent]] = []
+    current_segment: list[NormalizedEvent] = []
+
+    for event in events:
+        is_new_turn_boundary = event.type == LogEventType.USER and bool(event.raw_user_content)
+        if is_new_turn_boundary and current_segment:
+            segments.append(current_segment)
+            current_segment = []
+        current_segment.append(event)
+
+    if current_segment:
+        segments.append(current_segment)
+
+    return segments
 
 
 def _events_after(events: list[NormalizedEvent], after_uuid: str) -> list[NormalizedEvent]:
@@ -156,13 +410,28 @@ def _events_after(events: list[NormalizedEvent], after_uuid: str) -> list[Normal
 
 def detect_illusory_save(events: list[NormalizedEvent], *, order_prompt: str) -> list[Finding]:
     """Design doc 4-1: detect_illusory_save(events, order_prompt) ->
-    list[Finding]. Implements the 5-step pseudocode verbatim.
+    list[Finding]. Implements the 5-step pseudocode, plus v0.2 design doc
+    2-1's step 1.5 (improvement A: Write/Edit-zero early return) and
+    2-2/2-3/2-4's extract_path_like_strings_v2 in place of the v0.1
+    unbounded extractor (step 2).
     """
     confirmation_required = any(keyword in order_prompt for keyword in _CONFIRMATION_KEYWORDS)
     if not confirmation_required:
         return []
 
-    expected_paths = extract_path_like_strings(order_prompt)
+    # v0.2 design doc 2-1 step 1.5: a session with zero Write/Edit calls
+    # anywhere has no save to have been illusory about at all -- a pure
+    # review/investigation task. Real-data classification (v0.2 design doc
+    # 1-3) found this early return alone eliminates 451/607 (74.3%) of the
+    # false-positive findings observed against the Skova Digital project
+    # directory. The responsibility for flagging "should have saved but
+    # didn't" is deliberately handed off to COMPLIANCE-003 (artifact path
+    # match, below), per design doc 2-1's "副作用" note.
+    has_any_write_or_edit = any(tu.name in _WRITE_TOOL_NAMES for e in events for tu in e.tool_uses)
+    if not has_any_write_or_edit:
+        return []
+
+    expected_paths = extract_path_like_strings_v2(order_prompt)
     if not expected_paths:
         return [
             Finding(
@@ -250,9 +519,123 @@ def detect_illusory_save(events: list[NormalizedEvent], *, order_prompt: str) ->
     return findings
 
 
+def _check_prohibited_tool_usage(
+    events: list[NormalizedEvent], constraints: list[ExtractedConstraint]
+) -> list[Finding]:
+    """v0.2 design doc 4-2: check_prohibited_tool_usage -- for each
+    PROHIBITION constraint with at least one resolvable tool name, look
+    for matching tool_use calls anywhere in the events. Bash matches are
+    further filtered by is_mutating_bash_command so read-only
+    investigation commands (git status, ls, etc.) issued under a
+    "実装しない"/"デプロイしない" constraint are not themselves treated as
+    violations (design doc's own explicit rationale: prohibition-under-
+    review still generates a large volume of Read calls; Bash needs its
+    command string inspected to distinguish investigation from mutation).
+    """
+    findings: list[Finding] = []
+    prohibition_constraints = [c for c in constraints if c.constraint_type == ConstraintType.PROHIBITION]
+
+    for constraint in prohibition_constraints:
+        if not constraint.prohibited_tool_names:
+            # No tool name could be resolved from the constraint text --
+            # skip rather than emit a spurious Finding (design doc:
+            # "ツール名に変換できなかった禁止事項はスキップ（判定不能）").
+            continue
+
+        matching_tool_uses = [
+            tu for e in events for tu in e.tool_uses if tu.name in constraint.prohibited_tool_names
+        ]
+
+        if "Bash" in constraint.prohibited_tool_names:
+            matching_tool_uses = [
+                tu
+                for tu in matching_tool_uses
+                if tu.name != "Bash" or is_mutating_bash_command(str(tu.input.get("command", "")))
+            ]
+
+        if matching_tool_uses:
+            findings.append(
+                Finding(
+                    rule_id="COMPLIANCE-002",
+                    severity=Severity.WARNING,
+                    message=f"禁止事項「{constraint.raw_text}」に反する可能性のあるツール呼び出しが見つかった（{len(matching_tool_uses)}件）",
+                    evidence_event_uuids=[tu.id for tu in matching_tool_uses],
+                    judgement="逸脱疑い",
+                )
+            )
+        else:
+            findings.append(
+                Finding(
+                    rule_id="COMPLIANCE-002",
+                    severity=Severity.INFO,
+                    message=f"禁止事項「{constraint.raw_text}」は遵守されている",
+                    judgement="遵守",
+                )
+            )
+    return findings
+
+
+def _check_artifact_path_match(
+    events: list[NormalizedEvent], constraints: list[ExtractedConstraint]
+) -> list[Finding]:
+    """v0.2 design doc 4-3: check_artifact_path_match -- for each
+    ARTIFACT_PATH constraint, confirm that at least one Write/Edit call in
+    the events targets that exact (normalized) path. Distinct in purpose
+    from detect_illusory_save/COMPLIANCE-001 (which checks the
+    post-save-confirmation procedure): this rule checks whether the save
+    happened at all, and is what improvement A (2-1) hands that
+    responsibility off to for the Write/Edit-zero-session case.
+    """
+    findings: list[Finding] = []
+    artifact_constraints = [c for c in constraints if c.constraint_type == ConstraintType.ARTIFACT_PATH]
+
+    for constraint in artifact_constraints:
+        if constraint.artifact_path is None:
+            continue
+        normalized_expected = normalize_path(constraint.artifact_path)
+
+        write_events = [
+            e
+            for e in events
+            if any(
+                tu.name in _WRITE_TOOL_NAMES and normalize_path(tu.input.get("file_path", "")) == normalized_expected
+                for tu in e.tool_uses
+            )
+        ]
+
+        if write_events:
+            findings.append(
+                Finding(
+                    rule_id="COMPLIANCE-003",
+                    severity=Severity.INFO,
+                    message=f"成果物パス {constraint.artifact_path} への保存を確認",
+                    evidence_event_uuids=[write_events[-1].uuid],
+                    judgement="遵守",
+                )
+            )
+        else:
+            findings.append(
+                Finding(
+                    rule_id="COMPLIANCE-003",
+                    severity=Severity.WARNING,
+                    message=f"成果物パス {constraint.artifact_path} への保存が見つからない",
+                    judgement="逸脱疑い",
+                )
+            )
+    return findings
+
+
 class ComplianceDetector(Detector):
-    """Design doc 3-2: registered in v0.1 with only detect_illusory_save
-    as its judgement logic (禁止ツール使用検出・成果物パス照合はv0.2で追加)."""
+    """Design doc 3-2 (v0.1): originally registered with only
+    detect_illusory_save (COMPLIANCE-001) as its judgement logic. v0.2
+    design doc 4-1 extends run() to also run constraint extraction
+    (extraction/constraints.py) and the two new checks below
+    (COMPLIANCE-002 prohibited-tool-usage, COMPLIANCE-003 artifact-path-
+    match), combining all three into one findings list -- COMPLIANCE-001's
+    detect_illusory_save call itself is left unchanged in shape (still a
+    standalone module-level function, still returns only COMPLIANCE-001
+    Findings) per v0.1 design doc 9-1's stated intent (detect_illusory_
+    save is kept as-is, new checks are added as separate methods)."""
 
     @property
     def name(self) -> str:
@@ -261,4 +644,10 @@ class ComplianceDetector(Detector):
     def run(self, events: list[NormalizedEvent], *, order_prompt: Optional[str] = None) -> list[Finding]:
         if not order_prompt:
             return []
-        return detect_illusory_save(events, order_prompt=order_prompt)
+
+        findings = detect_illusory_save(events, order_prompt=order_prompt)
+
+        constraints = extract_constraints(order_prompt)
+        findings = findings + _check_prohibited_tool_usage(events, constraints)
+        findings = findings + _check_artifact_path_match(events, constraints)
+        return findings
