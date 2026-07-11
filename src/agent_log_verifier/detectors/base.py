@@ -10,15 +10,14 @@ should just `from pydantic import BaseModel` normally -- done below.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from enum import Enum
-from typing import Optional
+from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent_log_verifier.models.events import NormalizedEvent
 
 
-class Severity(str, Enum):
+class Severity(StrEnum):
     INFO = "info"  # 遵守・正常（レポートのサマリー行のみに使う）
     WARNING = "warning"  # 逸脱疑い（3値のうち「逸脱疑い」に対応）
     CRITICAL = "critical"  # 逸脱確定に近い強い疑い（v0.1では未使用）
@@ -33,7 +32,7 @@ class Finding(BaseModel):
     severity: Severity
     message: str  # 人間可読な説明（日本語）
     evidence_event_uuids: list[str] = Field(default_factory=list)
-    judgement: Optional[str] = None  # "遵守"/"逸脱疑い"/"判定不能"
+    judgement: str | None = None  # "遵守"/"逸脱疑い"/"判定不能"
 
 
 class Detector(ABC):
@@ -50,7 +49,7 @@ class Detector(ABC):
         ...
 
     @abstractmethod
-    def run(self, events: list[NormalizedEvent], *, order_prompt: Optional[str] = None) -> list[Finding]:
+    def run(self, events: list[NormalizedEvent], *, order_prompt: str | None = None) -> list[Finding]:
         """イベント列を受け取り、Finding のリストを返す。
         order_prompt: 発注文全文（指示遵守検証で使用。他の検出器は None のまま無視してよい）。
         副作用（ファイル書き込み等）を持たない純粋関数的な実装にする（テスト容易性のため）。
@@ -70,7 +69,7 @@ class DetectorRegistry:
         self._detectors[detector.name] = detector
 
     def run_all(
-        self, events: list[NormalizedEvent], *, order_prompt: Optional[str] = None
+        self, events: list[NormalizedEvent], *, order_prompt: str | None = None
     ) -> dict[str, list[Finding]]:
         """登録済み全検出器を実行し、検出器名をキーにした結果辞書を返す。"""
         return {name: d.run(events, order_prompt=order_prompt) for name, d in self._detectors.items()}

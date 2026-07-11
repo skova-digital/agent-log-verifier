@@ -16,8 +16,7 @@ carried over from v0.1's own "全自動確定判定は目指さない" stance, s
 from __future__ import annotations
 
 import re
-from enum import Enum
-from typing import Optional
+from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -111,7 +110,7 @@ _SAVE_IMPERATIVE_LOCAL_WINDOW_CHARS = 40
 _RAW_TEXT_EXCERPT_LEN = 200
 
 
-class ConstraintType(str, Enum):
+class ConstraintType(StrEnum):
     PROHIBITION = "prohibition"  # 禁止事項（類型1）
     ARTIFACT_PATH = "artifact_path"  # 成果物パス（類型2）
     SCOPE_BOUNDARY = "scope_boundary"  # スコープ境界（類型3）
@@ -131,7 +130,7 @@ class ExtractedConstraint(BaseModel):
     # 類型ごとに意味を持つフィールド（該当しない類型ではデフォルトのまま）
     prohibited_tool_names: list[str] = Field(default_factory=list)  # 類型1
     prohibited_action_keywords: list[str] = Field(default_factory=list)  # 類型1
-    artifact_path: Optional[str] = None  # 類型2
+    artifact_path: str | None = None  # 類型2
     requires_existence_confirmation: bool = False  # 類型2
     scope_boundary_keywords: list[str] = Field(default_factory=list)  # 類型3
 
@@ -144,7 +143,7 @@ def split_into_sentences(order_prompt: str) -> list[str]:
     return [s.strip() for s in _SENTENCE_SPLIT_PATTERN.split(order_prompt) if s.strip()]
 
 
-def _extract_noun_phrase_before_keyword(sentence: str, keyword: str) -> Optional[str]:
+def _extract_noun_phrase_before_keyword(sentence: str, keyword: str) -> str | None:
     """design doc 3-2: extract_noun_phrase_before_keyword -- a simple
     heuristic that looks up the _ACTION_TO_TOOL_NAMES table's known action
     nouns and returns whichever one appears immediately before the
@@ -157,7 +156,7 @@ def _extract_noun_phrase_before_keyword(sentence: str, keyword: str) -> Optional
         return None
 
     preceding_text = sentence[:keyword_pos]
-    best_match: Optional[str] = None
+    best_match: str | None = None
     best_match_pos = -1
     for action_noun in _ACTION_TO_TOOL_NAMES:
         pos = preceding_text.rfind(action_noun)
@@ -263,10 +262,7 @@ def _should_exclude_as_reference_mention(order_prompt: str, path: str) -> bool:
         return True
 
     # Fix (b): bare frequently-reused reference filename, by basename.
-    if _path_basename(path) in _BARE_REFERENCE_FILENAMES:
-        return True
-
-    return False
+    return _path_basename(path) in _BARE_REFERENCE_FILENAMES
 
 
 def extract_artifact_path_constraints(order_prompt: str) -> list[ExtractedConstraint]:

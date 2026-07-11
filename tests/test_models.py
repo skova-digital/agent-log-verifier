@@ -6,7 +6,7 @@ section 6-2, item 2 (test_models.py, 2 cases).
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 from agent_log_verifier.models.events import NormalizedEvent, SubagentMeta
 
@@ -60,7 +60,7 @@ def test_normalized_event_timestamp_from_z_suffix_string_is_utc_aware():
     event = NormalizedEvent.model_validate(raw)
 
     assert event.timestamp.tzinfo is not None
-    assert event.timestamp.utcoffset() == timezone.utc.utcoffset(None)
+    assert event.timestamp.utcoffset() == UTC.utcoffset(None)
 
 
 def test_normalized_event_timestamp_naive_input_gets_utc_attached():
@@ -82,5 +82,5 @@ def test_normalized_event_timestamp_naive_input_gets_utc_attached():
     event = NormalizedEvent.model_validate(raw)
 
     assert event.timestamp.tzinfo is not None
-    assert event.timestamp.utcoffset() == timezone.utc.utcoffset(None)
-    assert event.timestamp == datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+    assert event.timestamp.utcoffset() == UTC.utcoffset(None)
+    assert event.timestamp == datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)

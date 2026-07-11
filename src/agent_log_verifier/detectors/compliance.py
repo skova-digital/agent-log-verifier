@@ -22,7 +22,7 @@ segment_main_session_into_turns for multi-turn main-session transcripts.
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Any
 
 from agent_log_verifier.detectors.base import Detector, Finding, Severity
 from agent_log_verifier.extraction.constraints import (
@@ -837,7 +837,7 @@ class ComplianceDetector(Detector):
     def name(self) -> str:
         return "compliance"
 
-    def run(self, events: list[NormalizedEvent], *, order_prompt: Optional[str] = None) -> list[Finding]:
+    def run(self, events: list[NormalizedEvent], *, order_prompt: str | None = None) -> list[Finding]:
         if not order_prompt:
             return []
 

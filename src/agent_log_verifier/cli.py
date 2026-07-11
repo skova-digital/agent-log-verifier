@@ -40,9 +40,9 @@ from __future__ import annotations
 import argparse
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from agent_log_verifier.detectors.base import DetectorRegistry, Finding
 from agent_log_verifier.detectors.compliance import ComplianceDetector, segment_main_session_into_turns
@@ -88,7 +88,7 @@ def _discover_transcripts(target: Path) -> tuple[list[Path], list[Path]]:
     return main_sessions, subagent_sessions
 
 
-def _find_parent_session_jsonl(subagent_jsonl_path: Path) -> Optional[Path]:
+def _find_parent_session_jsonl(subagent_jsonl_path: Path) -> Path | None:
     """Given a subagent transcript path (e.g.
     <project-dir>/<session-id>/subagents/agent-foo.jsonl, or the nested
     .../subagents/workflows/wf_<id>/agent-foo.jsonl form), locate the
@@ -117,7 +117,7 @@ def _find_parent_session_jsonl(subagent_jsonl_path: Path) -> Optional[Path]:
     return None
 
 
-def _find_subagent_meta_path(subagent_jsonl_path: Path) -> Optional[Path]:
+def _find_subagent_meta_path(subagent_jsonl_path: Path) -> Path | None:
     """A subagent's .meta.json sibling file uses the same stem as its
     .jsonl transcript (e.g. agent-foo.jsonl -> agent-foo.meta.json),
     confirmed by design doc section 1-4 and section 10's real-data
@@ -128,7 +128,7 @@ def _find_subagent_meta_path(subagent_jsonl_path: Path) -> Optional[Path]:
     return None
 
 
-def _load_subagent_meta(meta_path: Optional[Path]) -> SubagentMeta:
+def _load_subagent_meta(meta_path: Path | None) -> SubagentMeta:
     """Read a .meta.json file into a SubagentMeta. If the file is
     missing or unreadable, fall back to a minimal SubagentMeta with an
     'unknown' agentType and no toolUseId -- this degrades gracefully to
@@ -157,7 +157,7 @@ def _load_subagent_meta(meta_path: Optional[Path]) -> SubagentMeta:
 def _scan_compliance(
     events: list[NormalizedEvent],
     *,
-    order_prompt: Optional[str],
+    order_prompt: str | None,
     registry: DetectorRegistry,
 ) -> dict[str, list[Finding]]:
     return registry.run_all(events, order_prompt=order_prompt)
@@ -169,7 +169,7 @@ def _merge_findings(target: dict[str, list[Finding]], source: dict[str, list[Fin
         target[detector_name].extend(detector_findings)
 
 
-def _build_registry(*, detector_filter: Optional[list[str]]) -> DetectorRegistry:
+def _build_registry(*, detector_filter: list[str] | None) -> DetectorRegistry:
     """Registers only ComplianceDetector -- liveness is deliberately
     orchestrated separately in run_scan() (see module docstring) because
     it needs parent_events/subagent_meta context the Detector interface
@@ -189,7 +189,7 @@ def run_scan(
     *,
     stale_minutes: float = STALE_THRESHOLD_MINUTES_DEFAULT,
     stopped_minutes: float = STOPPED_THRESHOLD_MINUTES_DEFAULT,
-    detector_filter: Optional[list[str]] = None,
+    detector_filter: list[str] | None = None,
     include_subagents: bool = True,
 ) -> tuple[dict[str, int], dict[str, list[Finding]]]:
     """Design doc 5-1: scan a project directory or single .jsonl file.
@@ -204,7 +204,7 @@ def run_scan(
         subagent_sessions = []
 
     all_findings: dict[str, list[Finding]] = {}
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     # Pre-parse every main-session transcript once; subagent liveness
     # correlation below re-uses these parsed events rather than
@@ -291,7 +291,7 @@ def _render(
     return render_cli(scan_target=scan_target, sessions=sessions, findings=findings)
 
 
-def _write_output(rendered: str, output_path: Optional[str]) -> None:
+def _write_output(rendered: str, output_path: str | None) -> None:
     if output_path:
         Path(output_path).write_text(rendered, encoding="utf-8")
     else:
@@ -336,7 +336,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
                 include_subagents=True,
             )
             rendered = _render(fmt="cli", scan_target=str(target), sessions=sessions, findings=findings)
-            print(f"\n--- {datetime.now(timezone.utc).isoformat()} ---")
+            print(f"\n--- {datetime.now(UTC).isoformat()} ---")
             print(rendered)
             time.sleep(args.poll_interval)
     except KeyboardInterrupt:
@@ -380,7 +380,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     # args.func is set dynamically via set_defaults(func=...) per

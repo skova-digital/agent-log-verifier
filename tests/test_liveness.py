@@ -6,7 +6,7 @@ section 4-2 (algorithm) and section 6-2, item 3 (test_liveness.py, 5 cases).
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 
 from agent_log_verifier.detectors.base import Severity
@@ -24,7 +24,7 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures" / "synthetic_logs"
 
 
 def _now_utc(offset_minutes: float = 0.0) -> datetime:
-    base = datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
+    base = datetime(2026, 1, 1, 0, 0, 0, tzinfo=UTC)
     return base + timedelta(minutes=offset_minutes)
 
 
@@ -36,7 +36,7 @@ def test_is_running_true_within_stale_threshold():
 
     # fixture 1's last event timestamp is 2026-01-01T00:00:08Z; "now" 2
     # minutes later is well within the 5-minute default stale threshold.
-    now = datetime(2026, 1, 1, 0, 2, 8, tzinfo=timezone.utc)
+    now = datetime(2026, 1, 1, 0, 2, 8, tzinfo=UTC)
 
     assert is_running(events, now=now) is True
 
@@ -246,7 +246,7 @@ def test_build_liveness_finding_running_has_info_severity():
     assert warnings == []
 
     meta = SubagentMeta(agentType="research", toolUseId="toolu_x")
-    now = datetime(2026, 1, 1, 0, 2, 8, tzinfo=timezone.utc)  # within stale threshold
+    now = datetime(2026, 1, 1, 0, 2, 8, tzinfo=UTC)  # within stale threshold
 
     finding = build_liveness_finding(
         agent_label="agent-running",

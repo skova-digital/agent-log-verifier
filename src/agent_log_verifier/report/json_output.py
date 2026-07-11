@@ -7,7 +7,7 @@ section 5-3 (JSON sample output).
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any
 
 from agent_log_verifier.detectors.base import Finding
@@ -27,7 +27,7 @@ def render_json(
     }
     """
     if generated_at is None:
-        generated_at = datetime.now(timezone.utc)
+        generated_at = datetime.now(UTC)
 
     payload: dict[str, Any] = {
         "scan_target": scan_target,

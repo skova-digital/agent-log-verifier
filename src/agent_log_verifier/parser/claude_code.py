@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import ValidationError
 
@@ -48,7 +48,7 @@ _EXCERPT_LEN = 100
 
 def _extract_message_content(
     raw: RawEvent,
-) -> tuple[Optional[str], list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[str | None, list[dict[str, Any]], list[dict[str, Any]]]:
     """Split message.content into (raw_user_content, tool_result_dicts,
     tool_use_dicts) depending on whether it is a string or a list of
     content blocks (design doc 1-1, 1-3).
@@ -125,7 +125,7 @@ def _summarize_validation_error(exc: ValidationError) -> str:
 
 def parse_line(
     raw: Any, *, line_number: int
-) -> tuple[Optional[NormalizedEvent], Optional[ParseWarning]]:
+) -> tuple[NormalizedEvent | None, ParseWarning | None]:
     """Convert one RawEvent dict into a NormalizedEvent.
 
     Returns (event, None) on success, or (None, ParseWarning) if the line
@@ -233,9 +233,9 @@ def parse_jsonl(path: Path | str) -> tuple[list[NormalizedEvent], list[ParseWarn
 def extract_order_prompt(
     subagent_events: list[NormalizedEvent],
     *,
-    parent_events: Optional[list[NormalizedEvent]] = None,
-    parent_tool_use_id: Optional[str] = None,
-) -> Optional[str]:
+    parent_events: list[NormalizedEvent] | None = None,
+    parent_tool_use_id: str | None = None,
+) -> str | None:
     """Extract the order prompt text for a subagent transcript.
 
     Design doc 1-1: the first `type: "user"` event's message.content in the

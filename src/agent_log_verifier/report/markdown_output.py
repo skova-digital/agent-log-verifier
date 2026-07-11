@@ -6,7 +6,7 @@ section 5-3 (markdown sample output).
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 from agent_log_verifier.detectors.base import Finding
 
@@ -22,7 +22,7 @@ def render_markdown(
     section+table per detector.
     """
     if generated_at is None:
-        generated_at = datetime.now(timezone.utc)
+        generated_at = datetime.now(UTC)
 
     lines: list[str] = []
     lines.append("# agent-log-verifier scan report")

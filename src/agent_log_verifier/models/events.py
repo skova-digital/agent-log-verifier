@@ -8,14 +8,14 @@ doc's own implementation note (section 3-1 footnote).
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from enum import Enum
-from typing import Any, Optional
+from datetime import datetime, UTC
+from enum import StrEnum
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-class LogEventType(str, Enum):
+class LogEventType(StrEnum):
     """Claude Code JSONL の `type` フィールドに対応する既知の値。
     未知の値は UNKNOWN として受理し、解析を止めない。
     """
@@ -31,7 +31,7 @@ class LogEventType(str, Enum):
     UNKNOWN = "unknown"  # モデル外の値を吸収するフォールバック
 
     @classmethod
-    def _missing_(cls, value: object) -> "LogEventType":
+    def _missing_(cls, value: object) -> LogEventType:
         """Unknown `type` values fall back to UNKNOWN instead of raising,
         per design doc 2-2 (a single unfamiliar type must not halt parsing).
         """
@@ -47,7 +47,7 @@ class ToolUse(BaseModel):
     id: str  # toolu_... 形式。tool_result.tool_use_id と突合するキー
     name: str  # ツール名（Write / Edit / Read / Glob / Bash / Agent 等）
     input: dict[str, Any] = Field(default_factory=dict)
-    caller: Optional[dict[str, Any]] = None
+    caller: dict[str, Any] | None = None
 
 
 class ToolResult(BaseModel):
@@ -82,25 +82,25 @@ class NormalizedEvent(BaseModel):
     # 共通メタデータ
     type: LogEventType
     uuid: str
-    parent_uuid: Optional[str] = Field(default=None, alias="parentUuid")
+    parent_uuid: str | None = Field(default=None, alias="parentUuid")
     timestamp: datetime
     session_id: str = Field(alias="sessionId")
-    cwd: Optional[str] = None
-    git_branch: Optional[str] = Field(default=None, alias="gitBranch")
-    version: Optional[str] = None  # Claude Code バージョン（例: "2.1.170"）
+    cwd: str | None = None
+    git_branch: str | None = Field(default=None, alias="gitBranch")
+    version: str | None = None  # Claude Code バージョン（例: "2.1.170"）
 
     # subagent 判定用（agentId が存在すれば subagent 側イベント）
-    agent_id: Optional[str] = Field(default=None, alias="agentId")
+    agent_id: str | None = Field(default=None, alias="agentId")
 
     # user イベント固有（発話 or tool_result）
-    raw_user_content: Optional[str] = None
+    raw_user_content: str | None = None
     tool_results: list[ToolResult] = Field(default_factory=list)
-    tool_use_result_text: Optional[str] = Field(default=None, alias="toolUseResult")
+    tool_use_result_text: str | None = Field(default=None, alias="toolUseResult")
 
     # assistant イベント固有（発話 or tool_use）
     tool_uses: list[ToolUse] = Field(default_factory=list)
-    usage: Optional[Usage] = None
-    model: Optional[str] = None  # message.model
+    usage: Usage | None = None
+    model: str | None = None  # message.model
 
     @field_validator("timestamp")
     @classmethod
@@ -113,7 +113,7 @@ class NormalizedEvent(BaseModel):
         from an aware `now`. Attach UTC defensively rather than crash.
         """
         if value.tzinfo is None:
-            return value.replace(tzinfo=timezone.utc)
+            return value.replace(tzinfo=UTC)
         return value
 
 
@@ -125,9 +125,9 @@ class SubagentMeta(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     agent_type: str = Field(alias="agentType")  # 必須
-    description: Optional[str] = None
-    tool_use_id: Optional[str] = Field(default=None, alias="toolUseId")
-    spawn_depth: Optional[int] = Field(default=None, alias="spawnDepth")
+    description: str | None = None
+    tool_use_id: str | None = Field(default=None, alias="toolUseId")
+    spawn_depth: int | None = Field(default=None, alias="spawnDepth")
 
 
 class ParseWarning(BaseModel):

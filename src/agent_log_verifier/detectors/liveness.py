@@ -7,8 +7,8 @@ threshold defaults).
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-from typing import Literal, Optional
+from datetime import datetime, timedelta, UTC
+from typing import Literal
 
 from agent_log_verifier.detectors.base import Detector, Finding, Severity
 from agent_log_verifier.models.events import NormalizedEvent, SubagentMeta
@@ -185,7 +185,7 @@ class LivenessDetector(Detector):
         self.stale_threshold_minutes = stale_threshold_minutes
         self.stopped_threshold_minutes = stopped_threshold_minutes
 
-    def run(self, events: list[NormalizedEvent], *, order_prompt: Optional[str] = None) -> list[Finding]:
+    def run(self, events: list[NormalizedEvent], *, order_prompt: str | None = None) -> list[Finding]:
         """Minimal single-transcript liveness check: reports whether the
         given event list (typically one subagent's transcript) is stale
         beyond STOPPED_THRESHOLD, using `now` as the current wall-clock
@@ -200,7 +200,7 @@ class LivenessDetector(Detector):
         if not events:
             return []
 
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         last_event = max(events, key=lambda e: e.timestamp)
         elapsed = now - last_event.timestamp
 

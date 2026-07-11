@@ -26,3 +26,18 @@ testpaths = ["tests"]
 
 [tool.coverage.run]
 source = ["src/agent_log_verifier"]
+
+[tool.ruff]
+# [LOW fix (c), code-reviewer 2026-07-11] This codebase's established
+# convention (visible throughout every module) is long, single-line
+# docstring sentences carrying explicit design-doc section
+# cross-references and review-fix provenance notes -- reflowing all of
+# them to fit Black/ruff's 88-char default would touch ~130 lines of
+# carefully-worded audit-trail prose for no functional benefit. 130
+# comfortably covers the longest existing line (127 chars, in cli.py) as
+# measured across the whole src/+tests/ tree at the time this config was
+# added, without requiring any reflow.
+line-length = 130
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "SIM", "UP"]
