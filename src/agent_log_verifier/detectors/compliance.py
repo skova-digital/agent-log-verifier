@@ -120,6 +120,26 @@ _WRITE_TOOL_NAMES = ("Write", "Edit")
 _READONLY_BASH_PREFIXES = ("ls ", "cat ", "grep ", "find ", "git status", "git diff", "git log")
 _MUTATING_BASH_KEYWORDS = ("git commit", "git push", "wrangler deploy", "npm run deploy", "rm ", "mv ", "cp ")
 
+# [CRITICAL fix, python-reviewer 2026-07-11] Save-imperative verbs used by
+# _artifact_path_save_is_prohibited (below) to distinguish "this specific
+# path is a required save target" from "this path merely appears
+# somewhere in a prompt that also happens to contain an unrelated
+# prohibition sentence". See that function's docstring for the full
+# false-positive/false-negative reproduction this replaces the previous
+# prompt-wide save_is_prohibited boolean with.
+_SAVE_IMPERATIVE_VERBS = ("保存", "書き込")
+
+# Radius (characters) around an artifact path's own position in the
+# original order_prompt searched for a co-occurring save-imperative verb
+# (_SAVE_IMPERATIVE_VERBS) or a prohibition sentence's own text. Reuses
+# the same order of magnitude as _CONFIRMATION_KEYWORD_WINDOW_CHARS
+# (improvement B) since both represent "how far away can text still be
+# considered to govern this specific path" -- not the same value by
+# coincidence, but not required to differ either; 200 chars comfortably
+# covers a single Japanese sentence without also spanning unrelated
+# paragraphs in the fixtures/real-log data inspected so far.
+_ARTIFACT_PATH_LOCAL_WINDOW_CHARS = 200
+
 
 def normalize_path(path: str) -> str:
     """Design doc 4-1-1: normalize a path so that Windows-form
@@ -575,8 +595,84 @@ def _check_prohibited_tool_usage(
     return findings
 
 
+def _artifact_path_save_is_prohibited(
+    *, order_prompt: str, artifact_path: str, prohibition_constraints: list[ExtractedConstraint]
+) -> bool:
+    """[CRITICAL fix, python-reviewer 2026-07-11] Per-(artifact_path,
+    prohibition) pairing, replacing the previous prompt-wide
+    `save_is_prohibited` boolean that suppressed EVERY ARTIFACT_PATH
+    constraint in a prompt whenever ANY Write/Edit-mapped PROHIBITION
+    constraint existed anywhere in that same prompt.
+
+    Reviewer-reproduced false negative this fixes: "調査結果を
+    /tmp/out/report.md に保存してください。実装しないこと。Globで実在
+    確認してから報告すること。" -- report.md is an explicitly REQUIRED
+    save (a "保存してください" imperative directly governs it), and the
+    "実装しないこと" sentence is a separate, unrelated instruction. The
+    old blanket boolean suppressed report.md's COMPLIANCE-003 逸脱疑い
+    just because a Write/Edit-mapped prohibition existed SOMEWHERE in the
+    prompt, hiding a genuine missing-save deviation.
+
+    True positive this must still correctly suppress (fixture 4,
+    review_style_no_write.jsonl): "以下のファイルを精査してレビューして
+    ください。実装しないこと。\\n【精査対象】\\n1. .../module_a.py\\n...".
+    Here the prohibition sentence ("実装しないこと") and the path-bearing
+    lines are NOT literally the same sentence (they are split into
+    different fragments by split_into_sentences' 。/newline splitter) nor
+    does the prohibition's raw_text contain the path substring -- a
+    literal "same sentence" or "raw_text contains path" check alone would
+    fail to suppress this genuine true positive too. The actual
+    distinguishing signal between the two cases is whether a
+    save-imperative verb (_SAVE_IMPERATIVE_VERBS: 保存/書き込) governs
+    this SPECIFIC path locally (within _ARTIFACT_PATH_LOCAL_WINDOW_CHARS
+    of the path's own position in order_prompt): report.md has "保存して
+    ください" directly adjacent to it, while module_a.py/module_b.py/
+    module_c.md in fixture 4 have no save-imperative verb anywhere near
+    them at all (they sit under a "【精査対象】" review-target heading
+    instead).
+
+    Suppression logic: if a save-imperative verb appears within
+    _ARTIFACT_PATH_LOCAL_WINDOW_CHARS of the artifact_path's own position
+    in order_prompt, this path is treated as an explicitly required save
+    and is NEVER suppressed, regardless of any prohibition elsewhere in
+    the prompt (this is the report.md case). Otherwise, if at least one
+    Write/Edit-mapped PROHIBITION constraint exists in the prompt at all,
+    the path is treated as falling under that prohibition's scope and IS
+    suppressed (this is the fixture-4 case, where no local save verb
+    governs any of the review-target paths). A prompt with neither a
+    local save verb nor any prohibition constraint reaches the normal
+    (non-suppressed) 逸脱疑い path in the caller, unchanged from before
+    this fix.
+    """
+    has_prohibited_write_edit = any(
+        c.constraint_type == ConstraintType.PROHIBITION and any(name in _WRITE_TOOL_NAMES for name in c.prohibited_tool_names)
+        for c in prohibition_constraints
+    )
+    if not has_prohibited_write_edit:
+        return False
+
+    path_pos = order_prompt.find(artifact_path)
+    if path_pos == -1:
+        # Defensive: the path string should always be found verbatim in
+        # order_prompt since it was extracted from that same string by
+        # extract_path_like_strings_v2, but if normalization or a future
+        # extractor change ever makes this lookup fail, fall back to the
+        # prohibition's scope (conservative: matches the pre-fix
+        # behavior for this edge case rather than risking a silent
+        # under-suppression that a caller cannot distinguish from "found,
+        # no local save verb").
+        return True
+
+    window_start = max(0, path_pos - _ARTIFACT_PATH_LOCAL_WINDOW_CHARS)
+    window_end = min(len(order_prompt), path_pos + len(artifact_path) + _ARTIFACT_PATH_LOCAL_WINDOW_CHARS)
+    local_context = order_prompt[window_start:window_end]
+
+    has_local_save_imperative = any(verb in local_context for verb in _SAVE_IMPERATIVE_VERBS)
+    return not has_local_save_imperative
+
+
 def _check_artifact_path_match(
-    events: list[NormalizedEvent], constraints: list[ExtractedConstraint]
+    events: list[NormalizedEvent], constraints: list[ExtractedConstraint], *, order_prompt: str
 ) -> list[Finding]:
     """v0.2 design doc 4-3: check_artifact_path_match -- for each
     ARTIFACT_PATH constraint, confirm that at least one Write/Edit call in
@@ -602,25 +698,20 @@ def _check_artifact_path_match(
     してレビューしてください。実装しないこと。...実在確認してから完了
     とすること。") that then correctly performs zero Write/Edit calls was
     being flagged here as "成果物パス...への保存が見つからない", even
-    though not saving is exactly what that session was told to do. A
-    real-log correlation check found 30/38 (79%) of such write-zero
-    false-positive-producing sessions/turns had exactly this
-    co-occurring PROHIBITION-with-Write/Edit constraint. This is treated
-    as a genuine COMPLIANCE-003 false positive, not a design-intended
-    trade-off, and is suppressed below by cross-referencing the
-    PROHIBITION constraints extracted from the SAME order_prompt this
-    ARTIFACT_PATH constraint came from (both are already available as
-    sibling entries in the same `constraints` list this function
-    receives, so no additional extraction call is needed).
+    though not saving is exactly what that session was told to do.
+
+    [CRITICAL fix, python-reviewer 2026-07-11] the initial fix used a
+    single prompt-wide `save_is_prohibited` boolean, which the reviewer
+    reproduced as suppressing genuinely required, unrelated saves
+    whenever ANY prohibition existed anywhere in the same prompt. Now
+    delegates to _artifact_path_save_is_prohibited (above) for a
+    per-(path, prohibition) pairing instead -- see that function's
+    docstring for the full reproduction and the local-save-imperative
+    heuristic that replaces the blanket boolean.
     """
     findings: list[Finding] = []
     artifact_constraints = [c for c in constraints if c.constraint_type == ConstraintType.ARTIFACT_PATH]
-
-    save_is_prohibited = any(
-        c.constraint_type == ConstraintType.PROHIBITION
-        and any(name in _WRITE_TOOL_NAMES for name in c.prohibited_tool_names)
-        for c in constraints
-    )
+    prohibition_constraints = [c for c in constraints if c.constraint_type == ConstraintType.PROHIBITION]
 
     for constraint in artifact_constraints:
         if constraint.artifact_path is None:
@@ -646,20 +737,38 @@ def _check_artifact_path_match(
                     judgement="遵守",
                 )
             )
-        elif save_is_prohibited:
-            # See the implementation note above: not saving is compliant
-            # here, since a co-occurring prohibition explicitly forbade
-            # Write/Edit for this same order_prompt.
             continue
-        else:
+
+        if _artifact_path_save_is_prohibited(
+            order_prompt=order_prompt,
+            artifact_path=constraint.artifact_path,
+            prohibition_constraints=prohibition_constraints,
+        ):
+            # [LOW fix, code-reviewer 2026-07-11] Keep an audit trail
+            # rather than silently dropping this candidate: emit a 判定
+            # 不能 Finding recording which prohibition scope suppressed
+            # it, so a human reviewing the report can still see that this
+            # path was considered and why it was not flagged, rather than
+            # it vanishing from the output entirely.
             findings.append(
                 Finding(
                     rule_id="COMPLIANCE-003",
-                    severity=Severity.WARNING,
-                    message=f"成果物パス {constraint.artifact_path} への保存が見つからない",
-                    judgement="逸脱疑い",
+                    severity=Severity.INFO,
+                    message=f"成果物パス {constraint.artifact_path} への保存はないが、禁止事項により抑制（判定不能）",
+                    evidence_event_uuids=[],
+                    judgement="判定不能",
                 )
             )
+            continue
+
+        findings.append(
+            Finding(
+                rule_id="COMPLIANCE-003",
+                severity=Severity.WARNING,
+                message=f"成果物パス {constraint.artifact_path} への保存が見つからない",
+                judgement="逸脱疑い",
+            )
+        )
     return findings
 
 
@@ -687,5 +796,5 @@ class ComplianceDetector(Detector):
 
         constraints = extract_constraints(order_prompt)
         findings = findings + _check_prohibited_tool_usage(events, constraints)
-        findings = findings + _check_artifact_path_match(events, constraints)
+        findings = findings + _check_artifact_path_match(events, constraints, order_prompt=order_prompt)
         return findings

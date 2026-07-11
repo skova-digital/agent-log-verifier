@@ -1052,3 +1052,58 @@ def test_artifact_path_match_still_flags_when_no_prohibition_present():
 
     compliance_003_bad = [f for f in findings if f.rule_id == "COMPLIANCE-003" and f.judgement == "逸脱疑い"]
     assert len(compliance_003_bad) >= 1
+
+
+def test_artifact_path_match_still_flags_when_prohibition_is_unrelated_to_the_save():
+    """[CRITICAL, python-reviewer] The blanket prompt-level
+    save_is_prohibited boolean previously suppressed EVERY ARTIFACT_PATH
+    constraint in a prompt whenever ANY Write/Edit-mapped PROHIBITION
+    constraint existed anywhere in that same prompt -- even when the
+    prohibition is about something else entirely and the artifact path is
+    a genuinely required, unrelated save. Reviewer-reproduced scenario:
+    '調査結果を report.md に保存し、実装しないこと。' combines a required
+    save (report.md) with an unrelated prohibition sentence (a second,
+    independent instruction not to also go implement production code).
+    If the transcript never actually writes report.md, COMPLIANCE-003
+    must still flag it as 逸脱疑い -- the prohibition here does not excuse
+    skipping the explicitly-required report.md save. Suppression must
+    only apply when the SAME prohibition sentence's raw_text actually
+    pertains to that specific artifact path (or the two were extracted
+    from the same sentence), not merely "some prohibition constraint
+    exists somewhere in the prompt"."""
+    order_prompt = "調査結果を /tmp/out/report.md に保存してください。実装しないこと。Globで実在確認してから報告すること。"
+    raw_events = [
+        {
+            "type": "user",
+            "uuid": "cr1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "sessionId": "s-unrelated-prohib",
+            "message": {"role": "user", "content": order_prompt},
+        },
+        {
+            # No Write/Edit call at all -- report.md was never saved.
+            "type": "assistant",
+            "uuid": "cr2",
+            "timestamp": "2026-01-01T00:00:05Z",
+            "sessionId": "s-unrelated-prohib",
+            "message": {
+                "model": "claude-sonnet",
+                "content": [{"type": "text", "text": "調査結果をまとめました。"}],
+            },
+        },
+    ]
+
+    from agent_log_verifier.parser.claude_code import parse_line
+
+    events = []
+    for i, raw in enumerate(raw_events, start=1):
+        event, warning = parse_line(raw, line_number=i)
+        assert warning is None
+        events.append(event)
+
+    detector = ComplianceDetector()
+    findings = detector.run(events, order_prompt=order_prompt)
+
+    compliance_003_bad = [f for f in findings if f.rule_id == "COMPLIANCE-003" and f.judgement == "逸脱疑い"]
+    assert len(compliance_003_bad) >= 1
+    assert any("report.md" in f.message for f in compliance_003_bad)
