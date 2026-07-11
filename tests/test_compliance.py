@@ -977,3 +977,78 @@ def test_compliance_detector_run_returns_empty_list_when_order_prompt_missing():
 
     assert detector.run([], order_prompt=None) == []
     assert detector.run([], order_prompt="") == []
+
+
+# ---------------------------------------------------------------------------
+# v0.2 real-log-verification fix: COMPLIANCE-003 must not flag "no save
+# found" when a co-occurring PROHIBITION constraint explicitly forbids
+# Write/Edit for the same order prompt (see _check_artifact_path_match's
+# docstring for the real-log correlation finding: 30/38, 79%, of
+# write-zero COMPLIANCE-003 false positives against the Skova Digital
+# project directory had exactly this co-occurring prohibition).
+# ---------------------------------------------------------------------------
+
+
+def test_artifact_path_match_suppressed_when_save_is_explicitly_prohibited():
+    """A review-style order prompt combining '実装しないこと' (a
+    PROHIBITION constraint resolving to Write/Edit) with a mentioned path
+    and a confirmation keyword (fixture 4's own pattern:
+    review_style_no_write.jsonl) must NOT produce a COMPLIANCE-003
+    逸脱疑い for that path, since not saving is exactly what the
+    prohibition asked for. This also exercises fixture 4 through the full
+    ComplianceDetector (not just detect_illusory_save alone, which
+    test_early_return_when_no_write_edit_calls already covers)."""
+    events, warnings = parse_jsonl(FIXTURES_DIR / "review_style_no_write.jsonl")
+    assert warnings == []
+    order_prompt = events[0].raw_user_content
+    assert order_prompt is not None
+
+    detector = ComplianceDetector()
+    findings = detector.run(events, order_prompt=order_prompt)
+
+    compliance_003_bad = [f for f in findings if f.rule_id == "COMPLIANCE-003" and f.judgement == "逸脱疑い"]
+    assert compliance_003_bad == []
+
+
+def test_artifact_path_match_still_flags_when_no_prohibition_present():
+    """The suppression above must be specific to a co-occurring
+    prohibition -- a write-zero session with a confirmation keyword and an
+    artifact path but NO prohibition constraint at all must still be
+    flagged by COMPLIANCE-003 as 逸脱疑い (proving the fix is not a
+    blanket write-zero early return for COMPLIANCE-003, which would
+    contradict its stated design-doc purpose of catching exactly this
+    case per improvement A's 2-1 responsibility hand-off)."""
+    order_prompt = "結果を /tmp/out/final.md に保存し、Globで実在確認してから報告してください。"
+    raw_events = [
+        {
+            "type": "user",
+            "uuid": "np1",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "sessionId": "s-noprohib",
+            "message": {"role": "user", "content": order_prompt},
+        },
+        {
+            "type": "assistant",
+            "uuid": "np2",
+            "timestamp": "2026-01-01T00:00:05Z",
+            "sessionId": "s-noprohib",
+            "message": {
+                "model": "claude-sonnet",
+                "content": [{"type": "text", "text": "承知しました。"}],
+            },
+        },
+    ]
+
+    from agent_log_verifier.parser.claude_code import parse_line
+
+    events = []
+    for i, raw in enumerate(raw_events, start=1):
+        event, warning = parse_line(raw, line_number=i)
+        assert warning is None
+        events.append(event)
+
+    detector = ComplianceDetector()
+    findings = detector.run(events, order_prompt=order_prompt)
+
+    compliance_003_bad = [f for f in findings if f.rule_id == "COMPLIANCE-003" and f.judgement == "逸脱疑い"]
+    assert len(compliance_003_bad) >= 1

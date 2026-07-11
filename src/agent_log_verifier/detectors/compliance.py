@@ -585,9 +585,42 @@ def _check_artifact_path_match(
     post-save-confirmation procedure): this rule checks whether the save
     happened at all, and is what improvement A (2-1) hands that
     responsibility off to for the Write/Edit-zero-session case.
+
+    Implementation note beyond the literal design doc 4-3 pseudocode
+    (v0.2 design doc 4-3's body takes only `events` and the ARTIFACT_PATH
+    constraint list -- it does not cross-reference PROHIBITION
+    constraints at all): real-log verification against the Skova Digital
+    project directory (v0.2 design doc 7's "実装完了後...改めて...alv scan
+    を実行する" step) found that handing "should have saved but didn't"
+    responsibility to this rule (per improvement A's 2-1 "副作用" note)
+    reintroduced a new false-positive population this design doc's own
+    section 1 classification study never measured (COMPLIANCE-002/003
+    did not exist at the time of that study, so its 607-finding baseline
+    and 50-item target are scoped to COMPLIANCE-001 alone): a session
+    explicitly instructed NOT to implement/save (a PROHIBITION constraint
+    whose prohibited_tool_names includes Write/Edit -- e.g. "以下を精査
+    してレビューしてください。実装しないこと。...実在確認してから完了
+    とすること。") that then correctly performs zero Write/Edit calls was
+    being flagged here as "成果物パス...への保存が見つからない", even
+    though not saving is exactly what that session was told to do. A
+    real-log correlation check found 30/38 (79%) of such write-zero
+    false-positive-producing sessions/turns had exactly this
+    co-occurring PROHIBITION-with-Write/Edit constraint. This is treated
+    as a genuine COMPLIANCE-003 false positive, not a design-intended
+    trade-off, and is suppressed below by cross-referencing the
+    PROHIBITION constraints extracted from the SAME order_prompt this
+    ARTIFACT_PATH constraint came from (both are already available as
+    sibling entries in the same `constraints` list this function
+    receives, so no additional extraction call is needed).
     """
     findings: list[Finding] = []
     artifact_constraints = [c for c in constraints if c.constraint_type == ConstraintType.ARTIFACT_PATH]
+
+    save_is_prohibited = any(
+        c.constraint_type == ConstraintType.PROHIBITION
+        and any(name in _WRITE_TOOL_NAMES for name in c.prohibited_tool_names)
+        for c in constraints
+    )
 
     for constraint in artifact_constraints:
         if constraint.artifact_path is None:
@@ -613,6 +646,11 @@ def _check_artifact_path_match(
                     judgement="遵守",
                 )
             )
+        elif save_is_prohibited:
+            # See the implementation note above: not saving is compliant
+            # here, since a co-occurring prohibition explicitly forbade
+            # Write/Edit for this same order_prompt.
+            continue
         else:
             findings.append(
                 Finding(
