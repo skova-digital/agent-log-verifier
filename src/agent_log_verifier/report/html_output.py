@@ -536,18 +536,15 @@ main { max-width: 1100px; margin: 0 auto; padding: 1.5rem; }
   color: var(--muted);
   border-color: var(--border);
 }
-.show-more-row { text-align: center; }
-.show-more-btn {
-  width: 100%;
-  min-height: 40px;
-  padding: 0.5rem;
-  font-size: 0.85rem;
-  border: none;
-  border-top: 1px solid var(--border);
-  background: #eef1f5;
-  color: var(--accent);
-  cursor: pointer;
-  font-weight: 700;
+/* Rows hidden by the page limit are announced, not paged through: the
+   表示行数 select is the single row-count control (the old さらに表示
+   button silently pushed the limit past the select's displayed value,
+   leaving the two out of sync). */
+.more-note {
+  margin: 0.4rem 0 0;
+  text-align: center;
+  font-size: 0.8rem;
+  color: var(--muted);
 }
 
 /* Table: capped height + internal scroll, so the page itself never grows
@@ -862,8 +859,16 @@ _JS = """
       row.hidden = bucketHidden || pageHidden;
       if (!row.hidden) { shown += 1; }
     });
-    var moreBtn = document.getElementById('liveness-show-more');
-    if (moreBtn) { moreBtn.hidden = pageLimit >= eligible; }
+    // The 表示行数 select is the ONLY row-count control; rows beyond the
+    // limit are announced rather than paged through (a separate さらに
+    // 表示 button used to push the limit past the select's displayed
+    // value, desynchronizing the two).
+    var moreNote = document.getElementById('liveness-more-note');
+    if (moreNote) {
+      var hiddenByPage = Math.max(0, eligible - pageLimit);
+      moreNote.hidden = hiddenByPage === 0;
+      moreNote.textContent = '他 ' + hiddenByPage + ' 件は非表示です（「表示行数」で調整できます）';
+    }
     // Friendly empty state: with 0 visible rows the table would otherwise
     // be a bare header, which reads as "broken" rather than "all clear".
     var emptyRow = document.getElementById('liveness-empty-state');
@@ -890,15 +895,6 @@ _JS = """
     });
   }
 
-  var livenessMoreBtn = document.getElementById('liveness-show-more');
-  if (livenessMoreBtn) {
-    livenessMoreBtn.addEventListener('click', function () {
-      var body = document.getElementById('liveness-body');
-      var current = parseInt(body.getAttribute('data-page-limit') || '20', 10);
-      body.setAttribute('data-page-limit', String(current + 20));
-      applyLivenessVisibility();
-    });
-  }
   applyLivenessVisibility();
 
   // --- Compliance tab: judgement filter + recency toggle + pagination ---
@@ -917,18 +913,23 @@ _JS = """
       visibleCount += 1;
       row.hidden = visibleCount > pageLimit;
     });
-    var moreBtn = document.getElementById('compliance-show-more');
-    if (moreBtn) {
-      moreBtn.hidden = visibleCount <= pageLimit;
+    var moreNote = document.getElementById('compliance-more-note');
+    if (moreNote) {
+      var hiddenByPage = Math.max(0, visibleCount - pageLimit);
+      moreNote.hidden = hiddenByPage === 0;
+      moreNote.textContent = '他 ' + hiddenByPage + ' 件は非表示です（「表示行数」で調整できます）';
     }
   }
 
+  // Filter/toggle clicks deliberately do NOT touch data-page-limit: the
+  // 表示行数 select owns it. (They used to reset it to 20 -- harmless
+  // when a +20 button was the only way past 20, but it would now
+  // silently contradict a 100/全部 selection.)
   var judgementButtons = document.querySelectorAll('#compliance-filters button[data-judgement-filter]');
   judgementButtons.forEach(function (btn) {
     btn.addEventListener('click', function () {
       judgementButtons.forEach(function (b) { b.setAttribute('aria-pressed', 'false'); });
       btn.setAttribute('aria-pressed', 'true');
-      document.getElementById('compliance-body').setAttribute('data-page-limit', '20');
       applyComplianceVisibility();
     });
   });
@@ -939,17 +940,6 @@ _JS = """
       var pressed = showPastBtn.getAttribute('aria-pressed') === 'true';
       showPastBtn.setAttribute('aria-pressed', String(!pressed));
       showPastBtn.textContent = !pressed ? '過去分を隠す' : '過去分も表示';
-      document.getElementById('compliance-body').setAttribute('data-page-limit', '20');
-      applyComplianceVisibility();
-    });
-  }
-
-  var complianceMoreBtn = document.getElementById('compliance-show-more');
-  if (complianceMoreBtn) {
-    complianceMoreBtn.addEventListener('click', function () {
-      var body = document.getElementById('compliance-body');
-      var current = parseInt(body.getAttribute('data-page-limit') || '20', 10);
-      body.setAttribute('data-page-limit', String(current + 20));
       applyComplianceVisibility();
     });
   }
@@ -1129,7 +1119,7 @@ def _build_sections(
           </tbody>
         </table>
       </div>
-      <button id="liveness-show-more" class="show-more-btn" type="button" hidden>さらに表示</button>
+      <p id="liveness-more-note" class="more-note" hidden></p>
     </section>
     """
 
@@ -1173,7 +1163,7 @@ def _build_sections(
           </tbody>
         </table>
       </div>
-      <button id="compliance-show-more" class="show-more-btn" type="button" hidden>さらに表示</button>
+      <p id="compliance-more-note" class="more-note" hidden></p>
     </section>
     """
 
@@ -1300,7 +1290,7 @@ _LIVE_JS = """
 
   function rewireInteractiveBits() {
     // Fragment swap replaces the DOM wholesale, so _JS's click handlers
-    // (tabs / show-more / filters / toggles, all defined above and
+    // (tabs / filters / toggles, all defined above and
     // shared with the static dashboard) must be re-run after every
     // fetch -- the previous nodes (and any inline listeners attached to
     // them at parse time) are gone once innerHTML is reassigned. _JS's
