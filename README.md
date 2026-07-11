@@ -2,36 +2,49 @@
 
 Post-hoc, read-only compliance and liveness verification for AI agent transcript logs.
 
-v0.1 targets Claude Code JSONL transcripts. It parses transcripts into a
-normalized event model, then runs two detectors:
+Targets Claude Code JSONL transcripts. It parses transcripts into a
+normalized event model, then runs detectors:
 
-- **compliance** — illusory-save detection (did the agent verify a file it
-  claimed to have written, via a follow-up `Glob`/`Read` call, when the order
-  prompt asked for it?)
+- **compliance** — illusory-save detection (COMPLIANCE-001: did the agent
+  verify a file it claimed to have written, via a follow-up `Glob`/`Read`
+  call, when the order prompt asked for it?), prohibited-tool-usage
+  detection (COMPLIANCE-002: was a tool the order prompt explicitly
+  forbade actually invoked?), and artifact-path-match checking
+  (COMPLIANCE-003: was the order prompt's stated save target actually
+  written at all?).
 - **liveness** — minimal running/stopped-suspected/completed inference for
   subagents, based on transcript recency and parent-session tool results.
 
 This tool never writes to the systems it inspects. It only reads JSONL files
 from the filesystem.
 
-Status: v0.1 in development (TDD). See `pyproject.toml` for dependencies.
+Status: v0.2 in development (TDD). See `pyproject.toml` for dependencies.
 
-## Known Limitations (v0.1)
+## Known Limitations (v0.2)
 
-The compliance detector's illusory-save check is deliberately a coarse,
-keyword-based heuristic (design doc 4-1 explicitly does not target full
-automatic judgement in v0.1). In a real-world scan against roughly 350
-Claude Code sessions from active development/review work, it produced a
-high false-positive rate: 599 of 603 total compliance Findings were
-flagged as "逸脱疑い" (deviation suspected), with only 4 as "遵守"
-(compliant). Review/analysis-heavy tasks (where an order prompt mentions
-`Glob`/confirmation-related words in passing, without actually
-requiring a save-then-verify workflow) account for most of this. v0.2's
-planned improvements (deferred, not implemented in v0.1): a narrower
-proximity window between a confirmation keyword and its associated path
-in the order prompt, excluding reference-list-style mentions of
-`Glob`/`Read` that aren't actually save-verification instructions, and
-an early-return for sessions with zero `Write`/`Edit` calls at all
-(which cannot plausibly be a "save" scenario in the first place). Until
-then, treat v0.1's compliance Findings as candidates for human review,
-not as a final verdict.
+v0.1's compliance detector (illusory-save/COMPLIANCE-001 only) produced a
+high false-positive rate against real-world Claude Code sessions: 599 of
+603 findings were flagged as "逸脱疑い" (deviation suspected). v0.2
+implemented the improvements v0.1's README had deferred (a
+confirmation-keyword-proximity window for path extraction, excluding
+reference-list-style mentions, and an early-return for Write/Edit-zero
+sessions) plus two new rules (COMPLIANCE-002/003) and main-session
+turn segmentation. A subsequent real-log re-scan and code review found
+and fixed several further false-positive/false-negative patterns
+(prompt-wide prohibition suppression hiding unrelated required saves,
+`.tsx`/`.jsx` extension truncation, an inline reference-marker fallback
+erasing the whole prompt, `CLAUDE.md`-style reference-mention
+false positives). Compliance Findings remain candidates for human
+review, not a final verdict (design doc 2-5's explicit policy) — full
+automatic judgement is not a v0.2 goal either.
+
+## Known tech debt (deferred to v0.3)
+
+`src/agent_log_verifier/detectors/compliance.py` has grown past 800
+lines as COMPLIANCE-002/003 and their false-positive-reduction fixes
+were added on top of v0.1's COMPLIANCE-001 logic. Splitting it into a
+`detectors/compliance/` package (e.g. separate modules for path
+extraction/normalization, the illusory-save check, and the
+prohibited-tool/artifact-path checks) is deferred to v0.3 rather than
+done as part of a review-fix pass, to avoid mixing a structural refactor
+with behavior-fixing commits.
