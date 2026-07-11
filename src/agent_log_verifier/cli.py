@@ -45,7 +45,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from agent_log_verifier.detectors.base import DetectorRegistry, Finding
-from agent_log_verifier.detectors.compliance import ComplianceDetector
+from agent_log_verifier.detectors.compliance import ComplianceDetector, segment_main_session_into_turns
 from agent_log_verifier.detectors.liveness import (
     STALE_THRESHOLD_MINUTES_DEFAULT,
     STOPPED_THRESHOLD_MINUTES_DEFAULT,
@@ -209,13 +209,31 @@ def run_scan(
     # Pre-parse every main-session transcript once; subagent liveness
     # correlation below re-uses these parsed events rather than
     # re-reading a parent JSONL file per subagent.
+    #
+    # v0.2 design doc 5-3: a main-session transcript is segmented into
+    # independent user free-text turns (design doc 5-1's real-data finding
+    # that main sessions hold up to 245 such turns, not the single
+    # "1 prompt = 1 task" shape a subagent transcript has) and compliance
+    # is run independently per turn, so constraints in turn 2, 3, ... are
+    # not silently skipped by only ever looking at the first user event
+    # (which is what a single unsegmented extract_order_prompt() call
+    # would do). main_session_events[path] itself still stores the FULL,
+    # unsegmented event list (not per-turn segments) -- subagent parent-
+    # session correlation below (_find_parent_session_jsonl /
+    # infer_completion_status) needs the whole transcript to search across
+    # turn boundaries for a matching tool_result.
     main_session_events: dict[Path, list[NormalizedEvent]] = {}
     for path in main_sessions:
         events, _warnings = parse_jsonl(path)
         main_session_events[path] = events
-        order_prompt = extract_order_prompt(events)
-        findings = _scan_compliance(events, order_prompt=order_prompt, registry=registry)
-        _merge_findings(all_findings, findings)
+
+        turn_segments = segment_main_session_into_turns(events)
+        for segment in turn_segments:
+            order_prompt = extract_order_prompt(segment)
+            if not order_prompt:
+                continue
+            findings = _scan_compliance(segment, order_prompt=order_prompt, registry=registry)
+            _merge_findings(all_findings, findings)
 
     for path in subagent_sessions:
         subagent_events, _warnings = parse_jsonl(path)
