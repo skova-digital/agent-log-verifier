@@ -886,7 +886,7 @@ def _check_artifact_path_match(
 # Real-log mining (277 transcripts, 391 completion claims) drove the
 # vocabulary: 「完了しました」 (290 hits) is a generic "done", not a test
 # claim, and would be the biggest false-positive source if included
-# (same lesson as taskkill in DESTRUCT-001). 「verified」/「検証済」 are
+# (same lesson as taskkill in INCIDENT-001). 「verified」/「検証済」 are
 # multi-sense (visual/existence checks) and excluded. Only phrases that
 # specifically assert a passing TEST SUITE match.
 _TEST_PASS_CLAIM_RE = re.compile(

@@ -1569,7 +1569,7 @@ def test_prohibited_implementation_still_flags_code_writes():
 # v0.2.1: COMPLIANCE-004 false test report (docs/BACKLOG.md B-2)
 # Real-log mining (277 transcripts): "完了しました" (290 hits) is a
 # generic completion word, not a test claim -- including it would make it
-# the biggest false-positive source (cf. taskkill in DESTRUCT-001). Only
+# the biggest false-positive source (cf. taskkill in INCIDENT-001). Only
 # words that specifically assert TESTS PASSED flag; "verified"/"検証済"
 # are excluded as multi-sense (visual checks, existence checks).
 # ---------------------------------------------------------------------------
