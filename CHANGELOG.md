@@ -84,6 +84,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   computed in the same walk with no re-parse.
 
 ### Fixed
+- Liveness table row order: non-running rows kept discovery order
+  (agent-id glob order, effectively random by date), so a 44-day-old
+  completed agent could sit directly under the running rows and read
+  like the dashboard itself was stale (operator report, 2026-07-12).
+  Now running rows pin first, everything else sorts newest-first by
+  elapsed minutes; rows with no recency signal go last.
 - Path extraction: forward-slash drive form (`F:/...`) no longer loses
   its drive letter; URLs, mid-word fragments, backtick enumerations and
   single-segment fragments are no longer extracted as paths.

@@ -372,3 +372,27 @@ def test_render_fragment_html_has_no_outer_document_shell():
     assert 'id="compliance-body"' in fragment
     assert 'id="tab-panel-liveness"' in fragment
     assert 'id="tab-panel-compliance"' in fragment
+
+
+def test_liveness_rows_sort_running_first_then_newest():
+    """Bug report 2026-07-12 (社長): rows showing 44日前 sat near the top
+    because non-running rows kept discovery order (= agent-id glob order,
+    effectively random by date). Contract: running pinned first, then
+    newest-first by elapsed_minutes, rows without a timestamp last."""
+    from agent_log_verifier.report.html_output import _LivenessRow, _sort_liveness_rows_running_first
+
+    def row(label: str, judgement: str, elapsed: int | None) -> _LivenessRow:
+        return _LivenessRow(
+            agent_label=label, agent_type="t", judgement=judgement,
+            message="", detail="", task_summary=None, elapsed_minutes=elapsed,
+        )
+
+    rows = [
+        row("old-may", "completed", 63360),      # 44 days ago
+        row("fresh", "completed", 5),
+        row("running", "running", None),
+        row("two-hours", "stopped_suspected", 120),
+        row("no-timestamp", "unknown", None),
+    ]
+    ordered = [r.agent_label for r in _sort_liveness_rows_running_first(rows)]
+    assert ordered == ["running", "fresh", "two-hours", "old-may", "no-timestamp"]

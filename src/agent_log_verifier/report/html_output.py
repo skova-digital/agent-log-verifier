@@ -225,14 +225,22 @@ def _parse_liveness_finding(finding: Finding) -> _LivenessRow:
 
 def _sort_liveness_rows_running_first(rows: list[_LivenessRow]) -> list[_LivenessRow]:
     """"今動いている agent が最初に目に入る" -- running rows pinned to the
-    top. Python's sort is stable, so this is a single-key sort
-    (running=0, everything else=1) that otherwise preserves the original
-    findings order (which itself mirrors run_scan()'s subagent discovery
-    order), rather than a full multi-key sort that would also need to
-    define an ordering among completed/stopped_recent/stopped_stale/
-    unknown.
+    top, then everything else newest-first by elapsed_minutes.
+
+    The original single-key version (running / not-running only) kept
+    non-running rows in discovery order = agent-id glob order, which is
+    effectively random by date -- a 44-day-old completed agent could sit
+    directly under the running rows and read like the dashboard itself
+    was stale (2026-07-12 operator report). Rows with no elapsed figure
+    sort last (they carry no recency signal), preserving relative order
+    among themselves via sort stability.
     """
-    return sorted(rows, key=lambda row: 0 if row.judgement == "running" else 1)
+    def sort_key(row: _LivenessRow) -> tuple[int, float]:
+        running = 0 if row.judgement == "running" else 1
+        elapsed = float(row.elapsed_minutes) if row.elapsed_minutes is not None else float("inf")
+        return (running, elapsed)
+
+    return sorted(rows, key=sort_key)
 
 
 def _is_within_minutes(reference: datetime | None, *, now: datetime, minutes: float) -> bool:
