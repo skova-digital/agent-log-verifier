@@ -36,6 +36,25 @@ Work flows through one cycle, always in this order:
 8. **Commit** in Conventional Commits form (`feat:`/`fix:`/`chore:`/
    `docs:`/`test:`), body explaining evidence and measured impact.
 
+## Step exit checks & loop-backs (added 2026-07-12)
+
+One question closes each step; failing it means the step is not done:
+
+- Backlog: does the entry carry motivation AND acceptance criteria?
+- Evidence: can every design decision in the change be traced to
+  external grounding, a mining result, or an explicit ship-ahead note?
+- TDD: failing tests exist before the implementation?
+- Real-log validation: are before/after numbers recorded?
+- Commit: does the body state the evidence and measured impact?
+
+Loop-backs are normal operation, not failure: when a later step
+surfaces an unknown (a new false-positive family, a domain gap), pause
+and return to the step that owns it, recording the cause here.
+(Process origin: the sibling autotrade project's 2026-07-12 loop-back —
+its Step 0 covered tooling+institutions but missed the domain itself;
+the generalized fix lives in the global development-workflow rules and
+is mirrored into each project's process doc.)
+
 ## Definition of Done
 
 A change is done when ALL of:
