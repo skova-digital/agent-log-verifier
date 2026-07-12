@@ -1,0 +1,74 @@
+# Changelog
+
+All notable changes to agent-log-verifier are documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- Loop detection (LOOP-001..004): consecutive error streaks, fruitless
+  identical retries, no-progress identical repeats, and
+  correction-ignored retries. All rules are error/result-anchored so
+  progress-making repetition (TDD re-runs, polling) never flags.
+  Grounded in a 277-transcript real-log mining pass plus an external
+  survey of loop causes.
+- Live dashboard (`alv serve`): 10s auto-refresh with UI-state
+  preservation, pause button, health banner, running spinners, task
+  labels as row identity (agent id demoted to a sub-line), plain-language
+  status tooltips, evidence-labelled completion verdicts.
+- User-adjustable tables: drag-resizable columns (double-click to
+  reset, persisted in localStorage across refreshes), rows-per-page
+  select (20/50/100/all), one-line ellipsis clipping for stable row
+  heights.
+- Zero-token completion auto-correction: background-agent
+  task-notification matching (task-id / tool-use-id keys) and
+  final-response-shape inference. Real-log impact: stopped_suspected
+  244 -> 6, unknown 76 -> 22.
+- Failure-mode capability matrix (internal docs): 20 modes classified
+  as implemented / implementable / conditional / impossible, with the
+  evidence-first design principles.
+
+### Fixed
+- Path extraction: forward-slash drive form (`F:/...`) no longer loses
+  its drive letter; URLs, mid-word fragments, backtick enumerations and
+  single-segment fragments are no longer extracted as paths.
+- Prohibition extraction: keywords inside 「」/（） quotes are treated
+  as quoted names, not directives; action nouns must be adjacent to the
+  keyword; document writes (.md/.txt) under a "no implementation" order
+  are recognized as the ordered deliverable. Suspected-deviation count
+  on real logs: 194 -> 75.
+- Dashboard rule_id filter was never wired; rows now carry data-rule-id
+  and the selection survives fragment refreshes.
+- `/favicon.ico` returns 204 instead of a console-visible 404.
+
+## [0.2.0] - 2026-07-11
+
+### Added
+- COMPLIANCE-002 (prohibited tool usage) and COMPLIANCE-003 (artifact
+  path match) detectors on top of v0.1's COMPLIANCE-001.
+- Constraint auto-extraction from order prompts (prohibitions, artifact
+  paths, scope boundaries).
+- Main-session turn segmentation: compliance runs per user turn instead
+  of first-prompt-only.
+- Static dashboard (`alv dashboard`) and live server (`alv serve`).
+- v1.0 publication kit: synthetic demo-log generator, English README,
+  MIT license, pip build verification.
+
+### Fixed
+- COMPLIANCE-001 false positives reduced 607 -> 39 (93.6%) via
+  confirmation-keyword windows, reference-section stripping, and an
+  artifact-extension whitelist.
+
+## [0.1.0] - 2026-07-11
+
+### Added
+- Crash-tolerant Claude Code JSONL parser with secret-guarding parse
+  warnings.
+- COMPLIANCE-001: illusory-save detection (a "saved it" claim with no
+  matching Write/Edit call).
+- LIVENESS-001: 4-value subagent liveness inference
+  (running/completed/stopped_suspected/unknown) with parent-session
+  correlation.
+- CLI: `alv scan | watch | report` with text/JSON/markdown output.
