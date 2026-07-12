@@ -56,6 +56,7 @@ from agent_log_verifier.detectors.liveness import (
 from agent_log_verifier.models.events import NormalizedEvent, SubagentMeta
 from agent_log_verifier.parser.claude_code import extract_order_prompt, parse_jsonl
 from agent_log_verifier.report.cli_output import render_cli
+from agent_log_verifier.report.breakdown import ErrorBreakdown, tally_error_breakdown
 from agent_log_verifier.report.html_output import render_html
 from agent_log_verifier.report.json_output import render_json
 from agent_log_verifier.report.markdown_output import render_markdown
@@ -254,9 +255,13 @@ def run_scan(
     stopped_minutes: float = STOPPED_THRESHOLD_MINUTES_DEFAULT,
     detector_filter: list[str] | None = None,
     include_subagents: bool = True,
-) -> tuple[dict[str, int], dict[str, list[Finding]]]:
+) -> tuple[dict[str, int], dict[str, list[Finding]], ErrorBreakdown]:
     """Design doc 5-1: scan a project directory or single .jsonl file.
-    Returns (sessions_summary, findings_by_detector).
+    Returns (sessions_summary, findings_by_detector, error_breakdown).
+
+    error_breakdown is the tool_result error tally used by the dashboard
+    '内訳' tab (BACKLOG B-3). It is computed inside this same walk so
+    events are not re-parsed.
     """
     detectors_wanted = detector_filter if detector_filter else ["compliance", "loop", "incident", "liveness"]
     registry = _build_registry(detector_filter=[d for d in detectors_wanted if d != "liveness"])
@@ -267,6 +272,7 @@ def run_scan(
         subagent_sessions = []
 
     all_findings: dict[str, list[Finding]] = {}
+    all_events: list[NormalizedEvent] = []
     now = datetime.now(UTC)
 
     # Pre-parse every main-session transcript once; subagent liveness
@@ -289,6 +295,7 @@ def run_scan(
     for path in main_sessions:
         events, _warnings = parse_jsonl(path)
         main_session_events[path] = events
+        all_events.extend(events)
 
         turn_segments = segment_main_session_into_turns(events)
         for segment in turn_segments:
@@ -300,6 +307,7 @@ def run_scan(
 
     for path in subagent_sessions:
         subagent_events, _warnings = parse_jsonl(path)
+        all_events.extend(subagent_events)
 
         parent_path = _find_parent_session_jsonl(path)
         if parent_path is not None:
@@ -347,7 +355,8 @@ def run_scan(
             all_findings.setdefault("compliance", []).extend(all_findings.pop(extra_detector))
 
     sessions = {"main": len(main_sessions), "subagents": len(subagent_sessions)}
-    return sessions, all_findings
+    breakdown = tally_error_breakdown(all_events)
+    return sessions, all_findings, breakdown
 
 
 def _render(
@@ -375,7 +384,7 @@ def _cmd_scan(args: argparse.Namespace) -> int:
     target = Path(args.path)
     detector_filter = args.detector.split(",") if args.detector else None
 
-    sessions, findings = run_scan(
+    sessions, findings, _breakdown = run_scan(
         target,
         stale_minutes=args.stale_minutes,
         stopped_minutes=args.stopped_minutes,
@@ -401,7 +410,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
     target = Path(args.path)
     try:
         while True:
-            sessions, findings = run_scan(
+            sessions, findings, _breakdown = run_scan(
                 target,
                 stale_minutes=args.stale_minutes,
                 stopped_minutes=args.stopped_minutes,
@@ -429,14 +438,16 @@ def _cmd_dashboard(args: argparse.Namespace) -> int:
     target = Path(args.path)
     detector_filter = args.detector.split(",") if args.detector else None
 
-    sessions, findings = run_scan(
+    sessions, findings, breakdown = run_scan(
         target,
         stale_minutes=args.stale_minutes,
         stopped_minutes=args.stopped_minutes,
         detector_filter=detector_filter,
         include_subagents=args.include_subagents,
     )
-    rendered = render_html(scan_target=str(target), sessions=sessions, findings=findings)
+    rendered = render_html(
+        scan_target=str(target), sessions=sessions, findings=findings, breakdown=breakdown
+    )
 
     output_path = Path(args.output) if args.output else Path(_DEFAULT_DASHBOARD_FILENAME)
     output_path.write_text(rendered, encoding="utf-8")

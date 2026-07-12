@@ -24,6 +24,7 @@ from datetime import datetime, UTC
 from pathlib import Path
 
 from agent_log_verifier.detectors.base import Finding, Severity
+from agent_log_verifier.report.breakdown import ErrorBreakdown
 from agent_log_verifier.server import ScanLoop, _make_handler, _ScanState
 from http.server import ThreadingHTTPServer
 
@@ -36,16 +37,22 @@ def test_scan_state_snapshot_reflects_latest_update():
     every update() call (the live dashboard's "最終更新 N秒前" label
     depends on this timestamp actually advancing)."""
     state = _ScanState(scan_target="demo/")
-    before_update = state.snapshot()[3]
+    before_update = state.snapshot()[4]
 
     finding = Finding(rule_id="LIVENESS-001", severity=Severity.INFO, message="test", judgement="running")
-    state.update(sessions={"main": 1, "subagents": 2}, findings={"liveness": [finding]})
+    empty_breakdown = ErrorBreakdown(total_errors=0)
+    state.update(
+        sessions={"main": 1, "subagents": 2},
+        findings={"liveness": [finding]},
+        breakdown=empty_breakdown,
+    )
 
-    scan_target, sessions, findings, generated_at = state.snapshot()
+    scan_target, sessions, findings, breakdown, generated_at = state.snapshot()
 
     assert scan_target == "demo/"
     assert sessions == {"main": 1, "subagents": 2}
     assert findings == {"liveness": [finding]}
+    assert breakdown == empty_breakdown
     assert generated_at >= before_update
 
 
@@ -59,11 +66,12 @@ def test_scan_state_initial_snapshot_is_empty_but_well_formed():
     of that ordering guarantee."""
     state = _ScanState(scan_target="demo/")
 
-    scan_target, sessions, findings, generated_at = state.snapshot()
+    scan_target, sessions, findings, breakdown, generated_at = state.snapshot()
 
     assert scan_target == "demo/"
     assert sessions == {"main": 0, "subagents": 0}
     assert findings == {}
+    assert breakdown.total_errors == 0
     assert isinstance(generated_at, datetime)
     assert generated_at.tzinfo is UTC
 

@@ -46,6 +46,7 @@ from agent_log_verifier.detectors.liveness import (
     STALE_THRESHOLD_MINUTES_DEFAULT,
     STOPPED_THRESHOLD_MINUTES_DEFAULT,
 )
+from agent_log_verifier.report.breakdown import ErrorBreakdown
 from agent_log_verifier.report.html_output import render_fragment_html, render_live_shell_html
 from agent_log_verifier.report.json_output import render_json
 
@@ -69,17 +70,33 @@ class _ScanState:
         self._scan_target = scan_target
         self._sessions: dict[str, int] = {"main": 0, "subagents": 0}
         self._findings: dict[str, list[Finding]] = {}
+        self._breakdown: ErrorBreakdown = ErrorBreakdown(total_errors=0)
         self._generated_at: datetime = datetime.now(UTC)
 
-    def update(self, *, sessions: dict[str, int], findings: dict[str, list[Finding]]) -> None:
+    def update(
+        self,
+        *,
+        sessions: dict[str, int],
+        findings: dict[str, list[Finding]],
+        breakdown: ErrorBreakdown,
+    ) -> None:
         with self._lock:
             self._sessions = sessions
             self._findings = findings
+            self._breakdown = breakdown
             self._generated_at = datetime.now(UTC)
 
-    def snapshot(self) -> tuple[str, dict[str, int], dict[str, list[Finding]], datetime]:
+    def snapshot(
+        self,
+    ) -> tuple[str, dict[str, int], dict[str, list[Finding]], ErrorBreakdown, datetime]:
         with self._lock:
-            return self._scan_target, self._sessions, self._findings, self._generated_at
+            return (
+                self._scan_target,
+                self._sessions,
+                self._findings,
+                self._breakdown,
+                self._generated_at,
+            )
 
 
 class ScanLoop:
@@ -120,14 +137,14 @@ class ScanLoop:
         self._stop_event.set()
 
     def _run_once(self) -> None:
-        sessions, findings = run_scan(
+        sessions, findings, breakdown = run_scan(
             self._target,
             stale_minutes=self._stale_minutes,
             stopped_minutes=self._stopped_minutes,
             detector_filter=self._detector_filter,
             include_subagents=self._include_subagents,
         )
-        self._state.update(sessions=sessions, findings=findings)
+        self._state.update(sessions=sessions, findings=findings, breakdown=breakdown)
 
     def _run(self) -> None:
         while not self._stop_event.wait(self._poll_interval_seconds):
@@ -158,7 +175,7 @@ def _make_handler(state: _ScanState) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(encoded)
 
         def do_GET(self) -> None:  # noqa: N802 (stdlib-mandated method name)
-            scan_target, sessions, findings, generated_at = state.snapshot()
+            scan_target, sessions, findings, breakdown, generated_at = state.snapshot()
 
             if self.path == "/":
                 html_text = render_live_shell_html(
@@ -169,7 +186,9 @@ def _make_handler(state: _ScanState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if self.path == "/fragment.html":
-                fragment = render_fragment_html(sessions=sessions, findings=findings, generated_at=generated_at)
+                fragment = render_fragment_html(
+                    sessions=sessions, findings=findings, generated_at=generated_at, breakdown=breakdown
+                )
                 self._send_text(status=200, content_type="text/html", body=fragment)
                 return
 

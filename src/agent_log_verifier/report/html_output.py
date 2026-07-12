@@ -60,6 +60,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, UTC
 
 from agent_log_verifier.detectors.base import Finding
+from agent_log_verifier.report.breakdown import ErrorBreakdown
 
 # "直近24時間" recency window, used for both the liveness "show all"
 # toggle's baseline and the compliance "過去分" bucket split.
@@ -689,6 +690,29 @@ footer.site {
   padding: 1.5rem;
 }
 tr[hidden] { display: none; }
+
+/* Breakdown tab: two side-by-side tables (category / tool). Falls back
+   to stacked on narrow viewports. Numeric columns right-align so the
+   眼 slides down them naturally. */
+.breakdown-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 1rem;
+  margin-top: 0.5rem;
+}
+.breakdown-col { min-width: 0; }
+.breakdown-h3 {
+  margin: 0 0 0.5rem;
+  font-size: 0.9rem;
+  color: var(--muted);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.breakdown-wrap { max-height: 480px; }
+table.rec td.num, table.rec th.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
 """
 
 _MESSAGE_EXPAND_JS = """
@@ -1040,7 +1064,7 @@ def _render_hero_html(*, metrics: _HeroMetrics, generated_at: datetime, now: dat
 
 @dataclass(frozen=True)
 class _RenderedSections:
-    """The 3 body fragments shared between the static (`render_html`) and
+    """The body fragments shared between the static (`render_html`) and
     live (`render_fragment_html`, used by `alv serve`'s /fragment.html
     endpoint) renderers, so the row/filter markup is defined exactly once.
     """
@@ -1048,6 +1072,7 @@ class _RenderedSections:
     hero_html: str
     liveness_html: str
     compliance_html: str
+    breakdown_html: str
 
 
 def _build_compliance_rows(
@@ -1068,12 +1093,83 @@ def _build_compliance_rows(
     return rows
 
 
+def _render_breakdown_html(breakdown: ErrorBreakdown | None) -> str:
+    """Render the 内訳 tab body. When breakdown is None (older callers)
+    or when there are no errors, a neutral placeholder is shown instead
+    of an empty table -- the tab is still there so the operator can
+    confirm nothing failed rather than wonder if the tab is missing."""
+    if breakdown is None or breakdown.total_errors == 0:
+        placeholder = (
+            "対象範囲でエラー結果は観測されていません。"
+            if breakdown is not None
+            else "この表示元では内訳の集計が未提供です。"
+        )
+        return f"""
+    <section id="tab-panel-breakdown" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-breakdown" hidden>
+      <p class="lead">{_esc(placeholder)}</p>
+    </section>
+    """
+
+    category_rows = sorted(
+        breakdown.counts_by_category.items(), key=lambda kv: (-kv[1], str(kv[0]))
+    )
+    tool_rows = sorted(breakdown.counts_by_tool.items(), key=lambda kv: (-kv[1], kv[0]))
+
+    def _pct(n: int) -> str:
+        return f"{(n / breakdown.total_errors * 100):.1f}%" if breakdown.total_errors else "-"
+
+    category_body = "\n".join(
+        f"<tr><td>{_esc(str(cat))}</td>"
+        f'<td class="num">{count}</td>'
+        f'<td class="num">{_esc(_pct(count))}</td></tr>'
+        for cat, count in category_rows
+        if count > 0
+    ) or '<tr><td colspan="3" class="empty">カテゴリ別の内訳はありません。</td></tr>'
+
+    tool_body = "\n".join(
+        f"<tr><td>{_esc(tool)}</td>"
+        f'<td class="num">{count}</td>'
+        f'<td class="num">{_esc(_pct(count))}</td></tr>'
+        for tool, count in tool_rows
+    ) or '<tr><td colspan="3" class="empty">ツール別の内訳はありません。</td></tr>'
+
+    return f"""
+    <section id="tab-panel-breakdown" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-breakdown" hidden>
+      <p class="lead">対象範囲の tool_result エラー <strong>{breakdown.total_errors}</strong> 件の内訳。
+        カテゴリは実測プレフィックスから起こしており、未知の形状は「その他」に計上されます。</p>
+      <div class="breakdown-grid">
+        <div class="breakdown-col">
+          <h3 class="breakdown-h3">カテゴリ別</h3>
+          <div class="table-wrap breakdown-wrap">
+            <table class="rec" aria-label="カテゴリ別内訳">
+              <colgroup><col style="width:60%"><col style="width:20%"><col style="width:20%"></colgroup>
+              <thead><tr><th>カテゴリ</th><th class="num">件数</th><th class="num">割合</th></tr></thead>
+              <tbody>{category_body}</tbody>
+            </table>
+          </div>
+        </div>
+        <div class="breakdown-col">
+          <h3 class="breakdown-h3">ツール別</h3>
+          <div class="table-wrap breakdown-wrap">
+            <table class="rec" aria-label="ツール別内訳">
+              <colgroup><col style="width:60%"><col style="width:20%"><col style="width:20%"></colgroup>
+              <thead><tr><th>ツール名</th><th class="num">件数</th><th class="num">割合</th></tr></thead>
+              <tbody>{tool_body}</tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+    """
+
+
 def _build_sections(
     *,
     sessions: dict[str, int],
     findings: dict[str, list[Finding]],
     generated_at: datetime,
     now: datetime,
+    breakdown: ErrorBreakdown | None = None,
 ) -> _RenderedSections:
     compliance_findings = findings.get("compliance", [])
     liveness_findings = findings.get("liveness", [])
@@ -1182,7 +1278,14 @@ def _build_sections(
     </section>
     """
 
-    return _RenderedSections(hero_html=hero_html, liveness_html=liveness_html, compliance_html=compliance_html)
+    breakdown_html = _render_breakdown_html(breakdown)
+
+    return _RenderedSections(
+        hero_html=hero_html,
+        liveness_html=liveness_html,
+        compliance_html=compliance_html,
+        breakdown_html=breakdown_html,
+    )
 
 
 def _tabs_html() -> str:
@@ -1193,6 +1296,9 @@ def _tabs_html() -> str:
       <button id="tab-btn-compliance" class="tab-btn" type="button" role="tab"
               aria-selected="false" aria-controls="tab-panel-compliance"
               data-tab-target="tab-panel-compliance">Compliance</button>
+      <button id="tab-btn-breakdown" class="tab-btn" type="button" role="tab"
+              aria-selected="false" aria-controls="tab-panel-breakdown"
+              data-tab-target="tab-panel-breakdown">内訳</button>
     </div>
     """
 
@@ -1203,6 +1309,7 @@ def render_html(
     sessions: dict[str, int],
     findings: dict[str, list[Finding]],
     generated_at: datetime | None = None,
+    breakdown: ErrorBreakdown | None = None,
 ) -> str:
     """Render a self-contained, single-shot HTML dashboard (all CSS/JS
     inlined, zero external requests) summarizing the same `findings` dict
@@ -1216,7 +1323,9 @@ def render_html(
         generated_at = datetime.now(UTC)
     now = generated_at  # static dashboard: "now" IS the scan instant, so hero's elapsed-seconds reads exactly 0
 
-    sections = _build_sections(sessions=sessions, findings=findings, generated_at=generated_at, now=now)
+    sections = _build_sections(
+        sessions=sessions, findings=findings, generated_at=generated_at, now=now, breakdown=breakdown
+    )
 
     # Embedded for potential future client-side use (e.g. export); not
     # currently read by _JS, which operates on the rendered DOM directly.
@@ -1254,6 +1363,7 @@ def render_html(
   {_tabs_html()}
   {sections.liveness_html}
   {sections.compliance_html}
+  {sections.breakdown_html}
 </main>
 <footer class="site">ローカル閲覧専用の静的レポートです。外部通信は行いません。</footer>
 <script type="application/json" id="alv-data">{embedded_json}</script>
@@ -1270,6 +1380,7 @@ def render_fragment_html(
     sessions: dict[str, int],
     findings: dict[str, list[Finding]],
     generated_at: datetime | None = None,
+    breakdown: ErrorBreakdown | None = None,
 ) -> str:
     """Render just the body sections (hero + tabs + liveness table +
     compliance table), no outer <html>/<head>/<body> shell. Used by `alv
@@ -1289,8 +1400,13 @@ def render_fragment_html(
     if generated_at is None:
         generated_at = datetime.now(UTC)
     now = datetime.now(UTC)
-    sections = _build_sections(sessions=sessions, findings=findings, generated_at=generated_at, now=now)
-    return f"{sections.hero_html}\n{_tabs_html()}\n{sections.liveness_html}\n{sections.compliance_html}"
+    sections = _build_sections(
+        sessions=sessions, findings=findings, generated_at=generated_at, now=now, breakdown=breakdown
+    )
+    return (
+        f"{sections.hero_html}\n{_tabs_html()}\n"
+        f"{sections.liveness_html}\n{sections.compliance_html}\n{sections.breakdown_html}"
+    )
 
 
 _LIVE_JS = """

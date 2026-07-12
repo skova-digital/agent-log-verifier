@@ -46,6 +46,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Failure-mode capability matrix (internal docs): 20 modes classified
   as implemented / implementable / conditional / impossible, with the
   evidence-first design principles.
+- Error-breakdown dashboard tab (内訳): classifies every failed
+  tool_result into 10 categories (pre-read edit, missing path,
+  infra-guard hook, stale edit context, user rejection, shell syntax,
+  auto-mode denial, invalid arguments, old_string mismatch, other) and
+  shows category x count x share plus a per-tool table. Analysis, not
+  detection: the category keys were seeded from a 281-transcript mining
+  pass (601 error results, 231 unique prefixes) and anything
+  unrecognized lands in その他 honestly (35.9% at ship time -- the
+  visible size of that bucket is the backlog signal for extending the
+  dictionary). run_scan() now returns this tally as a third element,
+  computed in the same walk with no re-parse.
 
 ### Fixed
 - Path extraction: forward-slash drive form (`F:/...`) no longer loses
