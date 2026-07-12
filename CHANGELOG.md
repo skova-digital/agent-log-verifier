@@ -46,6 +46,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Failure-mode capability matrix (internal docs): 20 modes classified
   as implemented / implementable / conditional / impossible, with the
   evidence-first design principles.
+- Undisclosed-TODO completion detection (COMPLIANCE-005): a fresh
+  TODO/FIXME/NotImplemented marker added to a CODE file, followed in the
+  same user-turn window by a completion claim that does not mention the
+  leftover. Ships ahead of local evidence (mining: 2,171 Edit/Write
+  calls held ZERO such co-occurrences) on external grounding
+  (failure-mode matrix #12, fail-plausible study), with two
+  locally-evidenced guards: docs carve-out (9/10 real fresh insertions
+  were prose task lists) and a strict marker-count-increase requirement
+  so moving existing code never flags. TODO alone never fires;
+  disclosed leftovers (「TODO を残しています」) never fire. Real-log
+  scan: exactly 1 finding -- this feature's own mining script, the
+  documented fixture-vocabulary channel proving the wire-up end-to-end.
 - Error-breakdown dashboard tab (内訳): classifies every failed
   tool_result into 10 categories (pre-read edit, missing path,
   infra-guard hook, stale edit context, user rejection, shell syntax,

@@ -46,6 +46,7 @@ from typing import Any
 
 from agent_log_verifier.detectors.base import DetectorRegistry, Finding
 from agent_log_verifier.detectors.compliance import ComplianceDetector, segment_main_session_into_turns
+from agent_log_verifier.detectors.completeness import CompletenessDetector
 from agent_log_verifier.detectors.incident import IncidentDetector
 from agent_log_verifier.detectors.loops import LoopDetector
 from agent_log_verifier.detectors.liveness import (
@@ -240,6 +241,7 @@ def _build_registry(*, detector_filter: list[str] | None) -> DetectorRegistry:
         "compliance": ComplianceDetector(),
         "loop": LoopDetector(),
         "incident": IncidentDetector(),
+        "completeness": CompletenessDetector(),
     }
     names_to_register = detector_filter if detector_filter else list(all_detectors.keys())
     for name in names_to_register:
@@ -263,7 +265,11 @@ def run_scan(
     '内訳' tab (BACKLOG B-3). It is computed inside this same walk so
     events are not re-parsed.
     """
-    detectors_wanted = detector_filter if detector_filter else ["compliance", "loop", "incident", "liveness"]
+    detectors_wanted = (
+        detector_filter
+        if detector_filter
+        else ["compliance", "loop", "incident", "completeness", "liveness"]
+    )
     registry = _build_registry(detector_filter=[d for d in detectors_wanted if d != "liveness"])
     liveness_wanted = "liveness" in detectors_wanted
 
@@ -344,13 +350,13 @@ def run_scan(
             all_findings.setdefault("liveness", [])
             all_findings["liveness"].append(liveness_finding)
 
-    # Presentation-level fold: LOOP-001/002 and INCIDENT-001 findings
-    # ride in the same rule_id/judgement table as COMPLIANCE-00x (their
+    # Presentation-level fold: LOOP/INCIDENT/COMPLETENESS findings ride
+    # in the same rule_id/judgement table as COMPLIANCE-00x (their
     # judgement is 逸脱疑い, so the hero counter / amber banner /
     # default filter all treat them as attention-worthy without any
     # renderer changes); the rule_id column and its filter keep them
     # distinguishable.
-    for extra_detector in ("loop", "incident"):
+    for extra_detector in ("loop", "incident", "completeness"):
         if extra_detector in all_findings:
             all_findings.setdefault("compliance", []).extend(all_findings.pop(extra_detector))
 
