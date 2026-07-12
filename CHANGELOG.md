@@ -8,6 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Destructive-operation detection (DESTRUCT-001): flags executed
+  data-loss commands (rm -rf, git reset --hard, git clean -f, plain
+  git push --force, git checkout --, DROP TABLE/DATABASE, terraform
+  destroy, Remove-Item -Recurse -Force, rmdir /s). Real-log mining
+  drove two carve-outs: taskkill //F (30 hits, dev-server restart, not
+  data loss) and git push --force-with-lease (the safe leased form) do
+  NOT flag. Reports an executed fact, not a proven violation --
+  authorization is left to the operator. Real-log scan: 14 findings,
+  zero taskkill false positives.
 - Loop detection (LOOP-001..004): consecutive error streaks, fruitless
   identical retries, no-progress identical repeats, and
   correction-ignored retries. All rules are error/result-anchored so

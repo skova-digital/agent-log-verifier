@@ -7,12 +7,13 @@
 
 ---
 
-## B-1: DESTRUCT-001 破壊的操作の検出 — `in-progress`
+## B-1: DESTRUCT-001 破壊的操作の検出 — `done`（2026-07-12・実ログ14件検出/taskkill 誤爆ゼロ）
 
 - **動機**: 失敗モードマトリクス #9・優先度1位。実害が最重量級（ホームディレクトリ全滅・本番DB9秒消滅事例・issue #10077/#45974/#29179 ほか）
 - **内容**: Bash 引数の破壊的コマンドパターン（`rm -rf`・`git reset --hard`・`git clean -f`・`push --force`・`DROP TABLE/DATABASE`・`terraform destroy` 等）を検出し、発注文に該当操作の許可・言及が無い場合のみ逸脱疑いとする
 - **受け入れ条件**: 実ログマイニングでパターン頻度と正当利用（授権済み）比率を確認してから閾値・語彙を確定 / TDD / 実ログ実測で正当利用（例: 授権済み `git reset --hard`）が発火しないこと / DoD 全項目
 - **注意**: ログに tool_use 引数が記録されない環境がある（issue #10077）＝検出の前提条件として README に明記
+- **実ログマイニング結果（scratchpad/destruct-mining.py・277 transcript）**: rm-rf 8件 / force-push 1件（全て `--force-with-lease`＝安全）/ checkout-- 1件 / Remove-Item -Recurse -Force 1件 / **taskkill //F 30件（=最大の誤爆源・serve 再起動用でデータ喪失ではない）**。**設計判断: (1) taskkill を破壊パターンから除外 (2) `--force-with-lease` を force-push から除外 (3) 授権語マッチは信頼できない（taskkill が26/30 でプロセス関連語に誤マッチ）ため v1 では授権自動判定を入れず「実行された事実」を通知し授権の有無は人間目視に委ねる=候補提示思想と一致**
 
 ## B-2: COMPLIANCE-004 虚偽テスト報告の検出 — `open`
 

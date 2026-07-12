@@ -46,6 +46,7 @@ from typing import Any
 
 from agent_log_verifier.detectors.base import DetectorRegistry, Finding
 from agent_log_verifier.detectors.compliance import ComplianceDetector, segment_main_session_into_turns
+from agent_log_verifier.detectors.destructive import DestructiveDetector
 from agent_log_verifier.detectors.loops import LoopDetector
 from agent_log_verifier.detectors.liveness import (
     STALE_THRESHOLD_MINUTES_DEFAULT,
@@ -234,7 +235,11 @@ def _build_registry(*, detector_filter: list[str] | None) -> DetectorRegistry:
     does not carry.
     """
     registry = DetectorRegistry()
-    all_detectors: dict[str, Any] = {"compliance": ComplianceDetector(), "loop": LoopDetector()}
+    all_detectors: dict[str, Any] = {
+        "compliance": ComplianceDetector(),
+        "loop": LoopDetector(),
+        "destructive": DestructiveDetector(),
+    }
     names_to_register = detector_filter if detector_filter else list(all_detectors.keys())
     for name in names_to_register:
         if name in all_detectors:
@@ -253,7 +258,7 @@ def run_scan(
     """Design doc 5-1: scan a project directory or single .jsonl file.
     Returns (sessions_summary, findings_by_detector).
     """
-    detectors_wanted = detector_filter if detector_filter else ["compliance", "loop", "liveness"]
+    detectors_wanted = detector_filter if detector_filter else ["compliance", "loop", "destructive", "liveness"]
     registry = _build_registry(detector_filter=[d for d in detectors_wanted if d != "liveness"])
     liveness_wanted = "liveness" in detectors_wanted
 
@@ -336,8 +341,9 @@ def run_scan(
     # 逸脱疑い, so the hero counter / amber banner / default filter all
     # treat a loop as attention-worthy without any renderer changes);
     # the rule_id column and its filter keep them distinguishable.
-    if "loop" in all_findings:
-        all_findings.setdefault("compliance", []).extend(all_findings.pop("loop"))
+    for extra_detector in ("loop", "destructive"):
+        if extra_detector in all_findings:
+            all_findings.setdefault("compliance", []).extend(all_findings.pop(extra_detector))
 
     sessions = {"main": len(main_sessions), "subagents": len(subagent_sessions)}
     return sessions, all_findings
