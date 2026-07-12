@@ -84,6 +84,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   computed in the same walk with no re-parse.
 
 ### Fixed
+- Table column rules: with drag-resizable widths there was no visual
+  cue for where a column ends (operator request, 2026-07-12) -- cells
+  now carry a right border, last column open.
 - Liveness table row order: non-running rows kept discovery order
   (agent-id glob order, effectively random by date), so a 44-day-old
   completed agent could sit directly under the running rows and read

@@ -577,11 +577,15 @@ table.rec {
 }
 table.rec th, table.rec td {
   border-bottom: 1px solid var(--border);
+  /* Column rules: with resizable widths there is no other visual cue
+     for where one column ends (operator request, 2026-07-12). */
+  border-right: 1px solid var(--border);
   padding: 0.5rem 0.6rem;
   text-align: left;
   vertical-align: top;
   overflow: hidden;
 }
+table.rec th:last-child, table.rec td:last-child { border-right: none; }
 table.rec th {
   position: relative;  /* anchors .col-resizer */
   white-space: nowrap;
