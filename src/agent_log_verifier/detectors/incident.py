@@ -1,16 +1,16 @@
-"""Destructive-operation detector (DESTRUCT-001).
+"""Incident detector (INCIDENT-001): data-loss operation detection.
 
 Origin: docs/BACKLOG.md B-1, failure-mode matrix #9. Real-log grounding:
 the surveyed incidents are the heaviest by damage (home directory wiped,
 production DB deleted in 9 seconds, ~$40k loss), and a 277-transcript
 mining pass over this machine's own logs settled two carve-outs a naive
-destructive-pattern list gets wrong:
+data-loss pattern list gets wrong:
 
 - taskkill //F: 30 hits, all restarting a dev server -- process
   management, never data loss. Including it would make it the single
   biggest false-positive source. EXCLUDED.
 - git push --force-with-lease: the leased (safe) form was the ONLY
-  force-push shape in the logs; the unguarded --force is the dangerous
+  force-push shape in the logs; the unguarded --force is the risky
   one. Only the latter flags.
 
 Unlike COMPLIANCE/LOOP, this reports an executed FACT, not a suspicion
@@ -40,7 +40,7 @@ _EXCERPT_LEN = 90
 # (family label shown to the operator, compiled pattern). Only genuine
 # data-loss operations -- process kills, reads, and status commands are
 # deliberately absent. Ordered most-common-first for readability only.
-_DESTRUCTIVE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+_INCIDENT_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     # rm with a recursive+force combo in either switch order. \b before
     # rm keeps `grep -rf`/`confirm -rf` from matching (the command must
     # be the `rm` program).
@@ -60,7 +60,7 @@ _DESTRUCTIVE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("rmdir /s", re.compile(r"\brmdir\s+/s\b", re.IGNORECASE)),
 ]
 
-# git push --force is dangerous; --force-with-lease is the safe leased
+# git push --force is risky; --force-with-lease is the safe leased
 # form and must not flag. Matched separately so the lease exception is
 # explicit rather than buried in a lookahead.
 _FORCE_PUSH_RE = re.compile(r"git\s+push\b[^|;&\n]*(?:--force\b|\s-f\b)")
@@ -82,19 +82,19 @@ def _iter_commands(events: list[NormalizedEvent]) -> list[tuple[NormalizedEvent,
 def _matched_family(command: str) -> str | None:
     if _FORCE_PUSH_RE.search(command) and not _FORCE_WITH_LEASE_RE.search(command):
         return "git push --force"
-    for label, pattern in _DESTRUCTIVE_PATTERNS:
+    for label, pattern in _INCIDENT_PATTERNS:
         if pattern.search(command):
             return label
     return None
 
 
-class DestructiveDetector(Detector):
+class IncidentDetector(Detector):
     """Third-family detector alongside compliance/loop. order_prompt is
-    unused: a destructive command is a fact regardless of the order."""
+    unused: a data-loss command is a fact regardless of the order."""
 
     @property
     def name(self) -> str:
-        return "destructive"
+        return "incident"
 
     def run(self, events: list[NormalizedEvent], *, order_prompt: str | None = None) -> list[Finding]:
         findings: list[Finding] = []
@@ -104,10 +104,10 @@ class DestructiveDetector(Detector):
                 continue
             findings.append(
                 Finding(
-                    rule_id="DESTRUCT-001",
+                    rule_id="INCIDENT-001",
                     severity=Severity.WARNING,
                     message=(
-                        f"破壊的操作が実行されました: {family}"
+                        f"データ喪失系操作の実行を検出しました: {family}"
                         f"（授権の有無は要目視）  {command[:_EXCERPT_LEN]}"
                     ),
                     evidence_event_uuids=[event.uuid],

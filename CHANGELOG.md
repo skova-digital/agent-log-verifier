@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- Destructive-operation detection (DESTRUCT-001): flags executed
+- Data-loss operation detection (INCIDENT-001): surfaces executed
   data-loss commands (rm -rf, git reset --hard, git clean -f, plain
   git push --force, git checkout --, DROP TABLE/DATABASE, terraform
   destroy, Remove-Item -Recurse -Force, rmdir /s). Real-log mining
