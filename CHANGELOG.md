@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- False-test-report detection (COMPLIANCE-004): flags an assistant
+  claim that tests passed when no test-run command appears in the
+  prior 8 tool calls. Vocabulary picked from a 277-transcript real-log
+  mining pass: 「完了しました」 (290 hits) is a generic done phrase,
+  not a test claim, and is excluded to avoid becoming the biggest
+  false-positive source; 「verified」/「検証済」 are excluded as
+  multi-sense. v1 covers "claimed but never ran"; the "ran but the
+  result was a failure" variant is deferred.
 - Data-loss operation detection (INCIDENT-001): surfaces executed
   data-loss commands (rm -rf, git reset --hard, git clean -f, plain
   git push --force, git checkout --, DROP TABLE/DATABASE, terraform
