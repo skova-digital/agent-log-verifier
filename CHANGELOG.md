@@ -46,6 +46,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Failure-mode capability matrix (internal docs): 20 modes classified
   as implemented / implementable / conditional / impossible, with the
   evidence-first design principles.
+- Scope-drift candidate presentation (COMPLIANCE-006): compares the
+  order prompt's mentioned-path set against actually-changed files and
+  reports, once per unit, changes falling outside every mentioned
+  path's project -- with the structural-approximation limitation stated
+  in the finding text itself (true adjacency is semantic). Mining over
+  1,850 units decomposed a naive 150-file out-of-scope tail into four
+  baked-in carve-outs: reference-only mentions (~70; Japanese puts the
+  reference verb AFTER the path, so a bidirectional window with a tight
+  save-verb override replaces the preceding-window check), temp/
+  scratchpad (24), .claude harness bookkeeping (17), doc rides-along
+  (45). No mentioned paths -> no scope basis -> silent. Real-log scan:
+  10 findings (demo-build spillover, unrequested infra, plus the
+  known prose-directed-bootstrap family recorded for observation).
 - Undisclosed-TODO completion detection (COMPLIANCE-005): a fresh
   TODO/FIXME/NotImplemented marker added to a CODE file, followed in the
   same user-turn window by a completion claim that does not mention the

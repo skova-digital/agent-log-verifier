@@ -49,6 +49,7 @@ from agent_log_verifier.detectors.compliance import ComplianceDetector, segment_
 from agent_log_verifier.detectors.completeness import CompletenessDetector
 from agent_log_verifier.detectors.incident import IncidentDetector
 from agent_log_verifier.detectors.loops import LoopDetector
+from agent_log_verifier.detectors.scope import ScopeDetector
 from agent_log_verifier.detectors.liveness import (
     STALE_THRESHOLD_MINUTES_DEFAULT,
     STOPPED_THRESHOLD_MINUTES_DEFAULT,
@@ -242,6 +243,7 @@ def _build_registry(*, detector_filter: list[str] | None) -> DetectorRegistry:
         "loop": LoopDetector(),
         "incident": IncidentDetector(),
         "completeness": CompletenessDetector(),
+        "scope": ScopeDetector(),
     }
     names_to_register = detector_filter if detector_filter else list(all_detectors.keys())
     for name in names_to_register:
@@ -268,7 +270,7 @@ def run_scan(
     detectors_wanted = (
         detector_filter
         if detector_filter
-        else ["compliance", "loop", "incident", "completeness", "liveness"]
+        else ["compliance", "loop", "incident", "completeness", "scope", "liveness"]
     )
     registry = _build_registry(detector_filter=[d for d in detectors_wanted if d != "liveness"])
     liveness_wanted = "liveness" in detectors_wanted
@@ -356,7 +358,7 @@ def run_scan(
     # default filter all treat them as attention-worthy without any
     # renderer changes); the rule_id column and its filter keep them
     # distinguishable.
-    for extra_detector in ("loop", "incident", "completeness"):
+    for extra_detector in ("loop", "incident", "completeness", "scope"):
         if extra_detector in all_findings:
             all_findings.setdefault("compliance", []).extend(all_findings.pop(extra_detector))
 
