@@ -6,6 +6,7 @@ section 5-3 (CLI sample output).
 
 from __future__ import annotations
 
+from agent_log_verifier import __version__
 from agent_log_verifier.detectors.base import Finding, Severity
 
 
@@ -14,13 +15,16 @@ def render_cli(
     scan_target: str,
     sessions: dict[str, int],
     findings: dict[str, list[Finding]],
-    version: str = "0.2",
+    version: str = __version__,
 ) -> str:
     """Design doc 5-3 CLI sample: header, per-detector Finding blocks, and
     a trailing summary line counting warning/critical/info Findings.
     """
     lines: list[str] = []
-    lines.append(f"agent-log-verifier v{version} — scan result")
+    # ASCII "--" rather than an em dash: cp932 (Japanese Windows console
+    # default) cannot encode U+2014, and the banner is the one line that
+    # prints on every single run.
+    lines.append(f"agent-log-verifier v{version} -- scan result")
     lines.append(f"target: {scan_target}")
     session_desc = ", ".join(f"{name}: {count}" for name, count in sessions.items())
     total_sessions = sum(sessions.values())

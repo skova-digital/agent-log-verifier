@@ -38,6 +38,7 @@ the registry-based detectors) when excluded.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import sys
 import time
 from datetime import datetime, UTC
@@ -562,7 +563,29 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _tolerate_console_encoding() -> None:
+    """Degrade unencodable output characters instead of crashing.
+
+    Windows consoles default to a legacy codepage (cp932 on Japanese
+    Windows) with strict error handling, and findings text is arbitrary
+    transcript content -- any single character outside that codepage
+    would otherwise abort the whole scan with UnicodeEncodeError (first
+    real-world hit 2026-07-14: the CLI banner's em dash under a piped
+    cp932 stdout). File output is unaffected: it is always written with
+    an explicit UTF-8 encoding.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        # A pseudo-console that rejects reconfiguration keeps its
+        # original behavior; not worth failing the command over.
+        with contextlib.suppress(OSError, ValueError):
+            reconfigure(errors="replace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _tolerate_console_encoding()
     parser = _build_parser()
     args = parser.parse_args(argv)
     # args.func is set dynamically via set_defaults(func=...) per

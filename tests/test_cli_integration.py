@@ -79,7 +79,9 @@ def test_scan_command_default_format_is_human_readable_cli(capsys):
 
     assert exit_code == 0
     captured = capsys.readouterr()
-    assert "agent-log-verifier v0.2" in captured.out
+    from agent_log_verifier import __version__
+
+    assert f"agent-log-verifier v{__version__}" in captured.out
     assert "[COMPLIANCE]" in captured.out
     assert "summary:" in captured.out
 
@@ -304,3 +306,44 @@ def test_dashboard_command_default_output_path(tmp_path, monkeypatch, capsys):
     default_output = tmp_path / "alv-dashboard.html"
     assert default_output.exists()
     assert default_output.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+
+
+def test_scan_survives_strict_legacy_codepage_stdout(monkeypatch):
+    """Windows consoles default to a legacy codepage (cp932 on Japanese
+    Windows) with strict error handling, and findings text is arbitrary
+    transcript content -- a single unencodable character must degrade to
+    '?' instead of aborting the whole scan. Regression: 2026-07-14, the
+    then-em-dash CLI banner raised UnicodeEncodeError the moment `alv
+    scan` was piped under a cp932 default encoding."""
+    import io
+    import sys
+
+    buffer = io.BytesIO()
+    strict_cp932_stdout = io.TextIOWrapper(buffer, encoding="cp932", errors="strict")
+    monkeypatch.setattr(sys, "stdout", strict_cp932_stdout)
+
+    exit_code = main(["scan", str(FIXTURES_DIR / "normal_compliant.jsonl")])
+
+    strict_cp932_stdout.flush()
+    assert exit_code == 0
+    assert b"agent-log-verifier v" in buffer.getvalue()
+
+
+def test_tolerant_stdout_replaces_unencodable_characters_instead_of_raising(monkeypatch):
+    """The console-tolerance hook itself: after main() has run once under
+    a strict cp932 stdout, printing an out-of-codepage character (em
+    dash, emoji) through that stream must not raise -- it degrades via
+    errors='replace'. This pins the guarantee for future finding text,
+    which can contain any character a transcript contains."""
+    import io
+    import sys
+
+    buffer = io.BytesIO()
+    strict_cp932_stdout = io.TextIOWrapper(buffer, encoding="cp932", errors="strict")
+    monkeypatch.setattr(sys, "stdout", strict_cp932_stdout)
+
+    main(["scan", str(FIXTURES_DIR / "normal_compliant.jsonl")])
+    print("em dash — emoji \U0001f600", file=sys.stdout)
+
+    strict_cp932_stdout.flush()
+    assert b"em dash" in buffer.getvalue()
