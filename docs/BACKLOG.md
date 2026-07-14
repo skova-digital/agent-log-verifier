@@ -1,5 +1,12 @@
 # Backlog
 
+> **凍結（2026-07-14・v0.3.0 公開時）**: 本ファイルは公開前のファイルベース課題管理の記録として凍結した。
+> 未了だった項目は GitHub Issues へ移行済み: B-6 → [#1](https://github.com/skova-digital/agent-log-verifier/issues/1) /
+> B-7 → [#2](https://github.com/skova-digital/agent-log-verifier/issues/2) /
+> B-8 → [#3](https://github.com/skova-digital/agent-log-verifier/issues/3) /
+> B-10 → [#4](https://github.com/skova-digital/agent-log-verifier/issues/4)。
+> 以後の起票は GitHub Issues で行う。起票ルール（動機+受け入れ条件）は [DEVELOPMENT.md](DEVELOPMENT.md) のまま。
+
 ファイルベースの課題管理（GitHub 公開後は GitHub Issues へ移行し、本ファイルは凍結する）。
 起票ルールは [DEVELOPMENT.md](DEVELOPMENT.md) を参照。番号は通し・欠番を再利用しない。
 
@@ -67,7 +74,7 @@
 - **動機**: ループ調査 原因4/5。外部事例はあるが**うちの実ログ277本に実例なし**
 - **凍結条件**: 実ログに実例が観測されたら解凍（証拠なしにルールを作らない原則）
 
-## B-9: GitHub 公開キット最終化 — `in-progress`（2026-07-14 公開 GO 受領）
+## B-9: GitHub 公開キット最終化 — `done`（2026-07-14 公開完了: GitHub PUBLIC + PyPI 0.3.0 + Issues 移行）
 
 - **動機**: v1.0 公開は代表判断待ち。公開時に本バックログを GitHub Issues へ移行
 - **内容**: 秘書の最終字形受け入れ → リモート作成 → CI（GitHub Actions で gate 実行）→ pip publish 判断 → Zenn 投稿（SNS 部署承認フロー）
