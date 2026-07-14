@@ -189,7 +189,8 @@ _ARTIFACT_EXTENSIONS = (
 LLM への問い合わせは行わず、ログの照合だけで判定する。
 手元の実ログでは、この照合で停止疑いが244件から6件まで減り、残った6件は実際に途中で止まっていたセッションだった。
 
-![合成デモプロジェクトに対するダッシュボード表示。停止疑い1件の琥珀色バナーと、自動確認済みの完了4件が並ぶ](https://raw.githubusercontent.com/skova-digital/agent-log-verifier/master/docs/images/dashboard-demo.png)
+![合成デモプロジェクトのダッシュボード](https://raw.githubusercontent.com/skova-digital/agent-log-verifier/master/docs/images/dashboard-demo.png)
+*合成デモプロジェクトに対するダッシュボード表示。停止疑い1件の琥珀色バナーと、自動確認済みの完了4件が並ぶ*
 
 公開直前の検証では、もう1つバグが見つかった。
 日本語 Windows の既定コードページ(cp932)では、CLI バナーに使っていた em ダッシュ(U+2014)が符号化できず、パイプ経由の実行が UnicodeEncodeError で丸ごと落ちる。
