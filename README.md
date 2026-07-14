@@ -341,8 +341,9 @@ heuristic finds coincidental proximity, not grammar.
 
 v0.1's compliance lookup (save-without-confirm/COMPLIANCE-001 only)
 produced a high over-matching rate against real-world Claude Code
-sessions: 599 of 603 notes were flagged as "不一致候補" (mismatch
-candidate). v0.2 shipped the improvements v0.1's README had deferred
+sessions: 607 of 611 findings were flagged as suspected deviations
+(the one-by-one classification behind that figure is what drove the
+v0.2 redesign). v0.2 shipped the improvements v0.1's README had deferred
 (a confirmation-keyword-proximity window for path extraction,
 excluding reference-list-style mentions, and an early-return for
 Write/Edit-zero sessions) plus two new rules (COMPLIANCE-002/003)
