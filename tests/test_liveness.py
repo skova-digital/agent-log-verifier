@@ -299,7 +299,7 @@ def test_infer_completion_completed_via_final_response_shape():
 
 def test_build_liveness_finding_message_names_the_auto_verification_evidence():
     """The dashboard's 詳細 column must show HOW a completion was
-    auto-verified (社長: 「修正したなら、それをわかるようにブラウザの方を
+    auto-verified (operator: 「修正したなら、それをわかるようにブラウザの方を
     修正してほしい」) -- a notification-matched completion says so in
     plain words."""
     subagent_events, sub_warnings = parse_jsonl(FIXTURES_DIR / "subagents" / "stopped_agent.jsonl")

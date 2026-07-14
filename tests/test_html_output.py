@@ -375,7 +375,7 @@ def test_render_fragment_html_has_no_outer_document_shell():
 
 
 def test_liveness_rows_sort_running_first_then_newest():
-    """Bug report 2026-07-12 (社長): rows showing 44日前 sat near the top
+    """Bug report 2026-07-12 (operator): rows showing 44日前 sat near the top
     because non-running rows kept discovery order (= agent-id glob order,
     effectively random by date). Contract: running pinned first, then
     newest-first by elapsed_minutes, rows without a timestamp last."""

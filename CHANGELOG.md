@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-07-14
+
+First public release (GitHub + PyPI).
+
+### Changed
+- Demo generator timestamps are generation-relative (anchor: 90
+  minutes before run time; the stopped-subagent scenario sits 45
+  minutes back), so the quickstart dashboard opens onto a live-looking
+  session -- an amber stop-suspicion banner and populated liveness
+  rows -- instead of events aged out of the 24h scope. Judgements
+  remain time-independent: every offset clears the 15-minute stopped
+  threshold from the moment of generation.
+- Version single-sourcing: the CLI banner now reads
+  `agent_log_verifier.__version__` instead of a hardcoded "0.2", and
+  `__version__` (which had drifted at 0.1.0) now matches
+  `pyproject.toml`.
+- Public-release housekeeping: `scripts/agent-monitor.bat` picks the
+  most recently modified project directory under
+  `%USERPROFILE%\.claude\projects` (or takes one as an argument)
+  instead of hardcoding the author's machine path; GitHub Actions CI
+  mirrors the local gate (pytest / mypy --strict / ruff) on
+  Ubuntu+Windows x Python 3.12/3.13; a tag-triggered release workflow
+  publishes to PyPI via Trusted Publishing (no stored token).
+
 ### Added
 - False-test-report detection (COMPLIANCE-004): flags an assistant
   claim that tests passed when no test-run command appears in the
@@ -104,6 +128,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dashboard rule_id filter was never wired; rows now carry data-rule-id
   and the selection survives fragment refreshes.
 - `/favicon.ico` returns 204 instead of a console-visible 404.
+- UnicodeEncodeError on legacy-codepage consoles: Windows defaults
+  stdout to a strict legacy codepage (cp932 on Japanese Windows), and a
+  single unencodable character -- first real-world hit: the CLI
+  banner's own em dash under a piped stdout -- aborted the whole scan.
+  The CLI now reconfigures stdout/stderr to errors="replace" at entry
+  (findings text is arbitrary transcript content), and the banner uses
+  an ASCII "--". File output was already explicit UTF-8 and is
+  unchanged.
 
 ## [0.2.0] - 2026-07-11
 

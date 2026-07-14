@@ -391,13 +391,14 @@ def _scenario_liveness(out_dir: Path, base_ts: datetime) -> None:
     ]
     _write_jsonl(out_dir / f"{session_id}.jsonl", parent_events)
 
-    # Stopped subagent: its last event is deliberately far in the past
-    # (well beyond any --stale-minutes/--stopped-minutes default a reader
-    # would plausibly pass) so is_running() reads False regardless of
-    # when this script happens to be run, and infer_completion_status()
-    # then falls through to the "no matching parent tool_result found" ->
-    # stopped_suspected branch.
-    stopped_last_ts = base_ts - timedelta(days=2)
+    # Stopped subagent: its last event sits 45 minutes before generation
+    # time -- comfortably past the --stale-minutes/--stopped-minutes
+    # defaults (so is_running() reads False and infer_completion_status()
+    # falls through to the "no matching parent tool_result found" ->
+    # stopped_suspected branch from the moment the demo is generated),
+    # while staying recent enough to appear in the dashboard's 24h
+    # liveness scope and its "stop suspicion in the last 2 hours" banner.
+    stopped_last_ts = base_ts + timedelta(minutes=45)
     stopped_events = [
         _user_free_text(uuid="stop-s1", ts=stopped_last_ts - timedelta(minutes=1), session_id=session_id, text=stopped_order_prompt, agent_id=stopped_agent_id),
         _assistant_tool_use(
@@ -437,13 +438,15 @@ def generate(out_dir: Path) -> None:
         shutil.rmtree(out_dir)
     out_dir.mkdir(parents=True)
 
-    # A fixed reference timestamp is used for narrative readability
-    # (events read as one coherent working session), except scenario
-    # (d)'s stopped-subagent branch, which is deliberately offset far
-    # into the past (see that function's own comment) so its
-    # stopped_suspected classification does not depend on how long ago
-    # this script happens to have been run.
-    base_ts = datetime(2026, 1, 15, 9, 0, 0, tzinfo=UTC)
+    # The reference timestamp is generation-relative (90 minutes ago) so
+    # the demo reads as a session that JUST happened: events land inside
+    # the dashboard's 24h liveness scope and the stopped-subagent
+    # scenario shows up as a live 停止疑い instead of ancient history.
+    # Classification still does not depend on when this script runs --
+    # every offset below is relative to this anchor, so the stopped
+    # branch is always comfortably past the stopped-threshold default
+    # (15 min) from the moment of generation.
+    base_ts = datetime.now(UTC) - timedelta(minutes=90)
 
     _scenario_normal_compliant(out_dir, base_ts)
     _scenario_illusory_save(out_dir, base_ts)
