@@ -1035,9 +1035,35 @@ def _compute_hero_metrics(
     )
 
 
-def _render_hero_html(*, metrics: _HeroMetrics, generated_at: datetime, now: datetime) -> str:
+def _render_hero_html(
+    *,
+    metrics: _HeroMetrics,
+    generated_at: datetime,
+    now: datetime,
+    scan_stalled_after_seconds: int | None = None,
+    scan_error: str | None = None,
+) -> str:
     elapsed_seconds = max(0, int((now - generated_at).total_seconds()))
-    if metrics.is_all_clear:
+
+    # Scan-health override (issue #5, live incident 2026-07-15): a dead
+    # or failing scan loop must never hide behind a green 問題なし banner
+    # computed from stale findings. Scan health outranks finding counts;
+    # the hero cards below still show the (stale) numbers.
+    scan_problem: str | None = None
+    if scan_error is not None:
+        scan_problem = (
+            f"スキャン失敗 -- 直前のスキャンがエラーで完了していません（{_esc(scan_error)}）。"
+            f"表示は最終成功時点（{elapsed_seconds}秒前）のままです。"
+        )
+    elif scan_stalled_after_seconds is not None and elapsed_seconds > scan_stalled_after_seconds:
+        scan_problem = (
+            f"スキャン停滞 -- 最終成功スキャンが{elapsed_seconds}秒前です"
+            f"（しきい値 {scan_stalled_after_seconds}秒）。表示は古い可能性があります。"
+        )
+
+    if scan_problem is not None:
+        all_clear_html = f'<div class="hero-attention"><span class="dot"></span>{scan_problem}</div>'
+    elif metrics.is_all_clear:
         all_clear_html = """
         <div class="hero-allclear"><span class="dot"></span>問題なし -- 直近1時間の新規逸脱疑い、
           直近2時間以内の停止疑いともにゼロです。</div>
@@ -1182,6 +1208,8 @@ def _build_sections(
     generated_at: datetime,
     now: datetime,
     breakdown: ErrorBreakdown | None = None,
+    scan_stalled_after_seconds: int | None = None,
+    scan_error: str | None = None,
 ) -> _RenderedSections:
     compliance_findings = findings.get("compliance", [])
     liveness_findings = findings.get("liveness", [])
@@ -1189,7 +1217,13 @@ def _build_sections(
     compliance_rows = _build_compliance_rows(compliance_findings, now=now)
 
     metrics = _compute_hero_metrics(liveness_rows=liveness_rows, compliance_rows=compliance_rows)
-    hero_html = _render_hero_html(metrics=metrics, generated_at=generated_at, now=now)
+    hero_html = _render_hero_html(
+        metrics=metrics,
+        generated_at=generated_at,
+        now=now,
+        scan_stalled_after_seconds=scan_stalled_after_seconds,
+        scan_error=scan_error,
+    )
 
     liveness_bucket_counts = _count_by(
         [row.display_bucket for row in liveness_rows],
@@ -1393,6 +1427,8 @@ def render_fragment_html(
     findings: dict[str, list[Finding]],
     generated_at: datetime | None = None,
     breakdown: ErrorBreakdown | None = None,
+    scan_stalled_after_seconds: int | None = None,
+    scan_error: str | None = None,
 ) -> str:
     """Render just the body sections (hero + tabs + liveness table +
     compliance table), no outer <html>/<head>/<body> shell. Used by `alv
@@ -1413,7 +1449,13 @@ def render_fragment_html(
         generated_at = datetime.now(UTC)
     now = datetime.now(UTC)
     sections = _build_sections(
-        sessions=sessions, findings=findings, generated_at=generated_at, now=now, breakdown=breakdown
+        sessions=sessions,
+        findings=findings,
+        generated_at=generated_at,
+        now=now,
+        breakdown=breakdown,
+        scan_stalled_after_seconds=scan_stalled_after_seconds,
+        scan_error=scan_error,
     )
     return (
         f"{sections.hero_html}\n{_tabs_html()}\n"

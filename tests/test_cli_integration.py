@@ -329,6 +329,36 @@ def test_scan_survives_strict_legacy_codepage_stdout(monkeypatch):
     assert b"agent-log-verifier v" in buffer.getvalue()
 
 
+def test_run_scan_skips_transcripts_that_vanish_mid_scan(tmp_path, monkeypatch, capsys):
+    """A transcript disappearing between the discovery glob and its
+    open() is normal churn on an ACTIVE Claude Code project directory.
+    It must cost that file only -- the aborting variant is what killed
+    the `alv serve` scan loop in the 2026-07-15 live incident (#5)."""
+    import shutil
+
+    import agent_log_verifier.cli as cli_mod
+    from agent_log_verifier.cli import run_scan
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    shutil.copy(FIXTURES_DIR / "normal_compliant.jsonl", project / "sess-a.jsonl")
+    shutil.copy(FIXTURES_DIR / "illusory_save.jsonl", project / "sess-b.jsonl")
+
+    real_parse = cli_mod.parse_jsonl
+
+    def racy_parse_jsonl(path, *args, **kwargs):
+        if path.name == "sess-b.jsonl":
+            raise FileNotFoundError(f"[simulated vanish mid-scan] {path}")
+        return real_parse(path, *args, **kwargs)
+
+    monkeypatch.setattr(cli_mod, "parse_jsonl", racy_parse_jsonl)
+
+    sessions, findings, _breakdown = run_scan(project)  # must not raise
+
+    assert sessions["main"] == 1  # only the transcript that could be read is counted
+    assert "sess-b.jsonl" in capsys.readouterr().err  # the skip is disclosed, not silent
+
+
 def test_tolerant_stdout_replaces_unencodable_characters_instead_of_raising(monkeypatch):
     """The console-tolerance hook itself: after main() has run once under
     a strict cp932 stdout, printing an out-of-codepage character (em

@@ -34,7 +34,9 @@ thin orchestration + serving layer around the exact same run_scan() call
 from __future__ import annotations
 
 import json
+import sys
 import threading
+import traceback
 import webbrowser
 from datetime import datetime, UTC
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -72,6 +74,7 @@ class _ScanState:
         self._findings: dict[str, list[Finding]] = {}
         self._breakdown: ErrorBreakdown = ErrorBreakdown(total_errors=0)
         self._generated_at: datetime = datetime.now(UTC)
+        self._scan_error: str | None = None
 
     def update(
         self,
@@ -85,6 +88,20 @@ class _ScanState:
             self._findings = findings
             self._breakdown = breakdown
             self._generated_at = datetime.now(UTC)
+            self._scan_error = None  # a successful cycle supersedes any earlier failure
+
+    def record_error(self, message: str) -> None:
+        """Remember that the latest scan cycle failed. The previous
+        successful result (and its generated_at) is deliberately kept --
+        stale-but-real data plus an explicit error beats an empty page --
+        and the hero banner surfaces the failure (2026-07-15 incident:
+        a silently dead loop served stale state under a green banner)."""
+        with self._lock:
+            self._scan_error = message
+
+    def scan_error(self) -> str | None:
+        with self._lock:
+            return self._scan_error
 
     def snapshot(
         self,
@@ -130,7 +147,7 @@ class ScanLoop:
         self._thread = threading.Thread(target=self._run, daemon=True, name="alv-scan-loop")
 
     def start(self) -> None:
-        self._run_once()  # populate state before the server accepts its first request
+        self._run_once_guarded()  # populate state before the server accepts its first request
         self._thread.start()
 
     def stop(self) -> None:
@@ -146,15 +163,40 @@ class ScanLoop:
         )
         self._state.update(sessions=sessions, findings=findings, breakdown=breakdown)
 
+    def _run_once_guarded(self) -> None:
+        """One scan cycle that cannot kill the loop. Live incident
+        2026-07-15: a single unhandled raise (on an active project
+        directory whose files churn constantly) killed the daemon thread
+        permanently, and the dashboard served 22-minute-stale data under
+        a green banner. Any failure is logged to stderr and recorded
+        into the state for the hero banner; the next interval retries."""
+        try:
+            self._run_once()
+        except Exception as exc:
+            print(
+                f"[alv serve] scan cycle failed ({type(exc).__name__}: {exc}); "
+                "keeping last successful result and retrying next interval",
+                file=sys.stderr,
+            )
+            traceback.print_exc()
+            self._state.record_error(f"{type(exc).__name__}: {exc}")
+
     def _run(self) -> None:
         while not self._stop_event.wait(self._poll_interval_seconds):
-            self._run_once()
+            self._run_once_guarded()
 
 
-def _make_handler(state: _ScanState) -> type[BaseHTTPRequestHandler]:
+def _make_handler(
+    state: _ScanState, *, stall_after_seconds: int | None = None
+) -> type[BaseHTTPRequestHandler]:
     """Returns a BaseHTTPRequestHandler subclass closing over `state`,
     since http.server's handler classes are constructed per-request by
     the server with no constructor-injection hook for extra context.
+
+    stall_after_seconds: age of the last successful scan beyond which
+    the fragment's hero banner reports a stall (serve_dashboard passes
+    max(3x poll interval, 60s); None disables the check, e.g. in tests
+    that exercise the endpoints without a live loop).
     """
 
     class Handler(BaseHTTPRequestHandler):
@@ -187,7 +229,12 @@ def _make_handler(state: _ScanState) -> type[BaseHTTPRequestHandler]:
 
             if self.path == "/fragment.html":
                 fragment = render_fragment_html(
-                    sessions=sessions, findings=findings, generated_at=generated_at, breakdown=breakdown
+                    sessions=sessions,
+                    findings=findings,
+                    generated_at=generated_at,
+                    breakdown=breakdown,
+                    scan_stalled_after_seconds=stall_after_seconds,
+                    scan_error=state.scan_error(),
                 )
                 self._send_text(status=200, content_type="text/html", body=fragment)
                 return
@@ -243,7 +290,8 @@ def serve_dashboard(
     )
     loop.start()
 
-    handler_cls = _make_handler(state)
+    stall_after_seconds = max(int(poll_interval_seconds * 3), 60)
+    handler_cls = _make_handler(state, stall_after_seconds=stall_after_seconds)
     httpd = ThreadingHTTPServer((_BIND_HOST, port), handler_cls)
 
     url = f"http://{_BIND_HOST}:{port}/"

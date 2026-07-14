@@ -76,6 +76,76 @@ def test_scan_state_initial_snapshot_is_empty_but_well_formed():
     assert generated_at.tzinfo is UTC
 
 
+def test_scan_loop_survives_a_failing_cycle_and_records_the_error(monkeypatch):
+    """A run_scan() exception must not kill the scan loop (live incident
+    2026-07-15: one raise left the process with threads=1 and the
+    dashboard serving 22-minute-stale state under a green banner). The
+    failure is recorded into the state as scan_error and cleared again
+    by the next successful cycle."""
+    import agent_log_verifier.server as server_mod
+
+    calls = {"n": 0}
+
+    def flaky_run_scan(target, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise MemoryError("boom (simulated per-cycle failure)")
+        return {"main": 1, "subagents": 0}, {}, ErrorBreakdown(total_errors=0)
+
+    monkeypatch.setattr(server_mod, "run_scan", flaky_run_scan)
+    state = _ScanState(scan_target="demo/")
+    loop = ScanLoop(
+        target=Path("demo"),
+        state=state,
+        poll_interval_seconds=999.0,
+        stale_minutes=15.0,
+        stopped_minutes=15.0,
+        detector_filter=None,
+        include_subagents=True,
+    )
+
+    loop._run_once_guarded()  # first cycle fails: must not raise
+    error = state.scan_error()
+    assert error is not None
+    assert "MemoryError" in error
+
+    loop._run_once_guarded()  # second cycle succeeds: error clears, data lands
+    assert state.scan_error() is None
+    assert state.snapshot()[1] == {"main": 1, "subagents": 0}
+
+
+def test_scan_loop_thread_stays_alive_across_repeated_failures(monkeypatch):
+    """The loop thread itself must keep running when every cycle fails --
+    the pre-fix behavior (thread death on first raise) is exactly what
+    the 2026-07-15 incident looked like from the outside."""
+    import time
+
+    import agent_log_verifier.server as server_mod
+
+    def always_failing_run_scan(target, **kwargs):
+        raise RuntimeError("persistent failure (simulated)")
+
+    monkeypatch.setattr(server_mod, "run_scan", always_failing_run_scan)
+    state = _ScanState(scan_target="demo/")
+    loop = ScanLoop(
+        target=Path("demo"),
+        state=state,
+        poll_interval_seconds=0.01,
+        stale_minutes=15.0,
+        stopped_minutes=15.0,
+        detector_filter=None,
+        include_subagents=True,
+    )
+
+    loop.start()
+    try:
+        time.sleep(0.08)  # several failing cycles' worth of wall clock
+        assert loop._thread.is_alive()
+        assert state.scan_error() is not None
+    finally:
+        loop.stop()
+
+
 def test_serve_smoke_all_three_endpoints_respond(tmp_path):
     """Start a real ThreadingHTTPServer (OS-assigned port) wired up with
     _make_handler() over a _ScanState populated by one real ScanLoop

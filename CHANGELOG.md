@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-07-15
+
+Resilience patch driven by a live incident on the tool's own dogfood
+deployment, hours after the 0.3.0 release (issue #5).
+
+### Fixed
+- `alv serve`'s scan loop no longer dies on a single failed cycle: any
+  exception is logged to stderr, recorded into the scan state, and the
+  next interval retries. The incident form: one raise left the process
+  with only the HTTP thread alive, serving 22-minute-stale results.
+- `run_scan()` tolerates transcripts that vanish (or turn unreadable)
+  between discovery and open -- normal churn on an active Claude Code
+  project directory. The affected file is skipped with a stderr note
+  and excluded from the session counts instead of aborting the scan.
+- The hero banner now has a scan-health dimension: it turns amber when
+  the last successful scan is older than max(3x poll interval, 60s)
+  ("スキャン停滞") or when the latest cycle failed ("スキャン失敗",
+  naming the error), instead of showing a green 問題なし computed from
+  stale findings.
+
 ## [0.3.0] - 2026-07-14
 
 First public release (GitHub + PyPI).

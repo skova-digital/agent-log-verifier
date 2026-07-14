@@ -374,6 +374,47 @@ def test_render_fragment_html_has_no_outer_document_shell():
     assert 'id="tab-panel-compliance"' in fragment
 
 
+def test_hero_banner_goes_amber_when_the_scan_is_stalled():
+    """A green 問題なし banner over stale data misled the operator in the
+    2026-07-15 live incident (scan loop dead 22 minutes, banner green).
+    When the last successful scan is older than the caller's stall
+    threshold, the banner must state the stall instead of all-clear."""
+    from datetime import UTC, datetime, timedelta
+
+    from agent_log_verifier.report.html_output import render_fragment_html
+
+    stale = datetime.now(UTC) - timedelta(seconds=600)
+    fragment = render_fragment_html(
+        sessions={"main": 0, "subagents": 0},
+        findings={},
+        generated_at=stale,
+        scan_stalled_after_seconds=60,
+    )
+
+    assert "スキャン停滞" in fragment
+    assert "問題なし" not in fragment
+
+
+def test_hero_banner_reports_a_failed_scan_cycle():
+    """When the latest scan cycle failed (state carries scan_error), the
+    banner must say so and name the error, keeping the stale-but-real
+    numbers visible in the cards below."""
+    from datetime import UTC, datetime
+
+    from agent_log_verifier.report.html_output import render_fragment_html
+
+    fragment = render_fragment_html(
+        sessions={"main": 0, "subagents": 0},
+        findings={},
+        generated_at=datetime.now(UTC),
+        scan_error="MemoryError: boom",
+    )
+
+    assert "スキャン失敗" in fragment
+    assert "MemoryError" in fragment
+    assert "問題なし" not in fragment
+
+
 def test_liveness_rows_sort_running_first_then_newest():
     """Bug report 2026-07-12 (operator): rows showing 44日前 sat near the top
     because non-running rows kept discovery order (= agent-id glob order,

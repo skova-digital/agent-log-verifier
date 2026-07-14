@@ -300,9 +300,22 @@ def run_scan(
     # session correlation below (_find_parent_session_jsonl /
     # infer_completion_status) needs the whole transcript to search across
     # turn boundaries for a matching tool_result.
+    # Per-file OSError tolerance: on an ACTIVE project directory,
+    # transcripts appear and disappear between the discovery glob and the
+    # open() (normal Claude Code churn). One vanished file must cost that
+    # file only, not the whole scan -- an aborting scan is what killed
+    # the `alv serve` loop in the 2026-07-15 live incident (issue #5).
+    parsed_main_count = 0
+    parsed_subagent_count = 0
+
     main_session_events: dict[Path, list[NormalizedEvent]] = {}
     for path in main_sessions:
-        events, _warnings = parse_jsonl(path)
+        try:
+            events, _warnings = parse_jsonl(path)
+        except OSError as exc:
+            print(f"[alv] skipping unreadable transcript {path}: {exc}", file=sys.stderr)
+            continue
+        parsed_main_count += 1
         main_session_events[path] = events
         all_events.extend(events)
 
@@ -315,15 +328,26 @@ def run_scan(
             _merge_findings(all_findings, findings)
 
     for path in subagent_sessions:
-        subagent_events, _warnings = parse_jsonl(path)
+        try:
+            subagent_events, _warnings = parse_jsonl(path)
+        except OSError as exc:
+            print(f"[alv] skipping unreadable transcript {path}: {exc}", file=sys.stderr)
+            continue
+        parsed_subagent_count += 1
         all_events.extend(subagent_events)
 
         parent_path = _find_parent_session_jsonl(path)
         if parent_path is not None:
             parent_events = main_session_events.get(parent_path)
             if parent_events is None:
-                parent_events, _pw = parse_jsonl(parent_path)
-                main_session_events[parent_path] = parent_events
+                try:
+                    parent_events, _pw = parse_jsonl(parent_path)
+                    main_session_events[parent_path] = parent_events
+                except OSError as exc:
+                    # A vanished parent degrades this subagent to
+                    # parent-less analysis instead of aborting the scan.
+                    print(f"[alv] skipping unreadable parent transcript {parent_path}: {exc}", file=sys.stderr)
+                    parent_events = []
         else:
             parent_events = []
 
@@ -363,7 +387,7 @@ def run_scan(
         if extra_detector in all_findings:
             all_findings.setdefault("compliance", []).extend(all_findings.pop(extra_detector))
 
-    sessions = {"main": len(main_sessions), "subagents": len(subagent_sessions)}
+    sessions = {"main": parsed_main_count, "subagents": parsed_subagent_count}
     breakdown = tally_error_breakdown(all_events)
     return sessions, all_findings, breakdown
 
