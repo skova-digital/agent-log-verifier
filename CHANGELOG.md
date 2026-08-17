@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- New `provenance` lookup (`URL-PROV-001` / `URL-PROV-002`): for each
+  WebFetch / browser-navigate call, checks whether the URL string
+  appeared in environment-derived text (user messages, tool results)
+  before the fetch. 001 = no origin + failed response (a confirmed
+  guessed URL); 002 = no origin, outcome fine or unknown (the guess
+  that "worked", surfaced for human review as aggregate + samples).
+  Own-text laundering guard: the agent's own prose and tool inputs
+  never count as origin. Failure judgement is pairing-scoped only, so
+  quoted failure wording inside log-analysis output is ignored.
+  Trusted hosts extend via `ALV_PROVENANCE_TRUSTED_HOSTS` (defaults:
+  localhost only -- site-specific hosts stay out of the codebase).
+
+### Fixed
+- Structured (dict-form) `toolUseResult` no longer sinks the whole log
+  line: the field was typed `str | None`, so every WebFetch-style
+  result line failed validation and was dropped as a ParseWarning
+  (measured: 116/727 lines of one real main-session log). Now typed
+  `Any` with a backward-compatible `tool_use_result_text` property;
+  this restores those lines to every existing lookup as well.
+
 ## [0.3.1] - 2026-07-15
 
 Resilience patch driven by a live incident on the tool's own dogfood

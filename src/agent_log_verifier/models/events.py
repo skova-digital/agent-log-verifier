@@ -95,7 +95,21 @@ class NormalizedEvent(BaseModel):
     # user イベント固有（発話 or tool_result）
     raw_user_content: str | None = None
     tool_results: list[ToolResult] = Field(default_factory=list)
-    tool_use_result_text: str | None = Field(default=None, alias="toolUseResult")
+    # `toolUseResult` was a plain string in early logs but is a structured
+    # dict for WebFetch-style results in current logs ({"code": 404,
+    # "codeText": ..., "url": ..., "result": ...}). The old `str | None`
+    # declaration made every such line fail validation and be dropped as a
+    # ParseWarning (measured 2026-08-18: 116/727 lines of one real main
+    # log, all with reason `toolUseResult: string_type`). Typed Any so no
+    # future format shift can sink whole lines again (same policy as the
+    # design doc 2-2 rule: one unfamiliar shape must not halt parsing).
+    tool_use_result: Any = Field(default=None, alias="toolUseResult")
+
+    @property
+    def tool_use_result_text(self) -> str | None:
+        """Backward-compatible view of the pre-fix field: the string form
+        of `toolUseResult`, or None when absent / structured."""
+        return self.tool_use_result if isinstance(self.tool_use_result, str) else None
 
     # assistant イベント固有（発話 or tool_use）
     tool_uses: list[ToolUse] = Field(default_factory=list)

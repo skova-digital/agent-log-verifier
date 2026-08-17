@@ -50,6 +50,7 @@ from agent_log_verifier.detectors.compliance import ComplianceDetector, segment_
 from agent_log_verifier.detectors.completeness import CompletenessDetector
 from agent_log_verifier.detectors.incident import IncidentDetector
 from agent_log_verifier.detectors.loops import LoopDetector
+from agent_log_verifier.detectors.provenance import ProvenanceDetector
 from agent_log_verifier.detectors.scope import ScopeDetector
 from agent_log_verifier.detectors.liveness import (
     STALE_THRESHOLD_MINUTES_DEFAULT,
@@ -245,6 +246,7 @@ def _build_registry(*, detector_filter: list[str] | None) -> DetectorRegistry:
         "incident": IncidentDetector(),
         "completeness": CompletenessDetector(),
         "scope": ScopeDetector(),
+        "provenance": ProvenanceDetector(),
     }
     names_to_register = detector_filter if detector_filter else list(all_detectors.keys())
     for name in names_to_register:
